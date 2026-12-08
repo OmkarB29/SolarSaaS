@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -13,5 +13,228 @@
 @layer utilities {
   .glass {
     @apply bg-white/70 backdrop-blur-md border border-white/20 shadow-sm;
+  }
+}
+
+/* ============================================================
+   SolarScope Premium Auth Experience — Animations & Surfaces
+   ============================================================ */
+
+@keyframes solarAtmosphereDrift {
+  0% {
+    transform: translate3d(-2%, -1%, 0) scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(2%, 1.5%, 0) scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-1%, 2%, 0) scale(1.02);
+    opacity: 0.9;
+  }
+}
+
+@keyframes solarSunriseEntrance {
+  0% {
+    transform: translate3d(0, 38px, 0) scale(0.92);
+    opacity: 0.25;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes solarSunFloat {
+  0% {
+    transform: translate3d(0, 4px, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(0, -10px, 0) scale(1.03);
+  }
+}
+
+@keyframes solarSunCorona {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.09);
+    opacity: 0.95;
+  }
+}
+
+@keyframes solarRaySweep {
+  0% {
+    transform: rotate(-7deg) scale(1);
+    opacity: 0.42;
+  }
+  50% {
+    transform: rotate(4deg) scale(1.04);
+    opacity: 0.64;
+  }
+  100% {
+    transform: rotate(-3deg) scale(0.99);
+    opacity: 0.48;
+  }
+}
+
+@keyframes solarPanelGlint {
+  0%,
+  12% {
+    transform: translate3d(-120%, 0, 0) skewX(-24deg);
+    opacity: 0;
+  }
+  28% {
+    opacity: 0.55;
+  }
+  52% {
+    transform: translate3d(220%, 0, 0) skewX(-24deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(220%, 0, 0) skewX(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes solarParticleFloat {
+  0% {
+    transform: translate3d(0, 24px, 0) scale(0.75);
+    opacity: 0;
+  }
+  18% {
+    opacity: var(--particle-opacity, 0.75);
+  }
+  80% {
+    opacity: var(--particle-opacity, 0.75);
+  }
+  100% {
+    transform: translate3d(var(--drift-x, 18px), -140px, 0) scale(1.1);
+    opacity: 0;
+  }
+}
+
+@keyframes solarEnergyPulse {
+  0% {
+    stroke-dashoffset: 340;
+    opacity: 0.15;
+  }
+  35% {
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.15;
+  }
+}
+
+@keyframes authCardEnter {
+  0% {
+    opacity: 0.15;
+    transform: translate3d(0, 14px, 0) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes authFadeUp {
+  0% {
+    opacity: 0.08;
+    transform: translate3d(0, 12px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes solarStarTwinkle {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 0.75;
+  }
+}
+
+.animate-solar-atmosphere {
+  animation: solarAtmosphereDrift 18s ease-in-out infinite alternate;
+}
+
+.animate-solar-sunrise {
+  animation:
+    solarSunriseEntrance 1.8s cubic-bezier(0.16, 1, 0.3, 1) both,
+    solarSunFloat 9s ease-in-out 1.8s infinite alternate;
+}
+
+.animate-solar-corona {
+  animation: solarSunCorona 7s ease-in-out infinite alternate;
+}
+
+.animate-solar-rays {
+  animation: solarRaySweep 20s ease-in-out infinite alternate;
+}
+
+.animate-solar-glint {
+  animation: solarPanelGlint 9s ease-in-out infinite;
+}
+
+.animate-solar-glint-delayed {
+  animation: solarPanelGlint 9s ease-in-out 3.2s infinite;
+}
+
+.animate-solar-particle {
+  animation: solarParticleFloat var(--duration, 12s) ease-in-out var(--delay, 0s) infinite;
+}
+
+.animate-solar-energy-pulse {
+  stroke-dasharray: 48 292;
+  animation: solarEnergyPulse 4.5s linear infinite;
+}
+
+.animate-auth-card {
+  animation: authCardEnter 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-auth-fade-up {
+  animation: authFadeUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) var(--stagger, 0ms) both;
+}
+
+.animate-solar-star {
+  animation: solarStarTwinkle var(--twinkle, 5s) ease-in-out var(--delay, 0s) infinite;
+}
+
+/* Seamless dark frosted-glass autofill styling */
+.solar-auth-input:-webkit-autofill,
+.solar-auth-input:-webkit-autofill:hover,
+.solar-auth-input:-webkit-autofill:focus,
+.solar-auth-input:-webkit-autofill:active {
+  -webkit-box-shadow: 0 0 0 1000px #081424 inset !important;
+  -webkit-text-fill-color: #f8fafc !important;
+  caret-color: #ffb020;
+  transition: background-color 5000s ease-in-out 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-solar-atmosphere,
+  .animate-solar-sunrise,
+  .animate-solar-corona,
+  .animate-solar-rays,
+  .animate-solar-glint,
+  .animate-solar-glint-delayed,
+  .animate-solar-particle,
+  .animate-solar-energy-pulse,
+  .animate-auth-card,
+  .animate-auth-fade-up,
+  .animate-solar-star {
+    animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
   }
 }

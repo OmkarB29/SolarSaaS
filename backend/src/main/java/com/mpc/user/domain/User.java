@@ -47,6 +47,15 @@ public class User {
     @Column(name = "preferred_language", length = 10)
     private String preferredLanguage = "en";
 
+    @Column(name = "auth_provider", length = 30)
+    private String authProvider = "LOCAL";
+
+    @Column(name = "google_sub", unique = true, length = 255)
+    private String googleSub;
+
+    @Column(name = "avatar_url", length = 512)
+    private String avatarUrl;
+
     @com.fasterxml.jackson.annotation.JsonIgnore
     @OneToMany(mappedBy = "user", cascade = jakarta.persistence.CascadeType.ALL, orphanRemoval = true)
     private List<Report> reports = new ArrayList<>();
@@ -171,6 +180,30 @@ public class User {
         this.preferredLanguage = preferredLanguage != null ? preferredLanguage.toLowerCase().trim() : "en";
     }
 
+    public String getAuthProvider() {
+        return (authProvider != null && !authProvider.isBlank()) ? authProvider : "LOCAL";
+    }
+
+    public void setAuthProvider(String authProvider) {
+        this.authProvider = (authProvider != null && !authProvider.isBlank()) ? authProvider.trim().toUpperCase(java.util.Locale.ROOT) : "LOCAL";
+    }
+
+    public String getGoogleSub() {
+        return googleSub;
+    }
+
+    public void setGoogleSub(String googleSub) {
+        this.googleSub = googleSub;
+    }
+
+    public String getAvatarUrl() {
+        return avatarUrl;
+    }
+
+    public void setAvatarUrl(String avatarUrl) {
+        this.avatarUrl = avatarUrl;
+    }
+
     public List<com.mpc.paneloptimizer.domain.PanelLayout> getPanelLayouts() {
         return panelLayouts;
     }
@@ -227,10 +260,19 @@ public class User {
         Instant now = Instant.now();
         createdAt = now;
         updatedAt = now;
+        if (authProvider == null || authProvider.isBlank()) {
+            authProvider = "LOCAL";
+        }
+        if (email != null) {
+            email = email.trim().toLowerCase(java.util.Locale.ROOT);
+        }
     }
 
     @PreUpdate
     void onUpdate() {
         updatedAt = Instant.now();
+        if (email != null) {
+            email = email.trim().toLowerCase(java.util.Locale.ROOT);
+        }
     }
 }

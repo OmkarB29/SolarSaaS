@@ -38,15 +38,18 @@ public class UserService {
 
     @Transactional
     public UserResponse create(CreateUserRequest request) {
-        if (userRepository.existsByUsername(request.getUsername())) {
-            throw new DuplicateUserException("Username already taken: " + request.getUsername());
+        String username = request.getUsername().trim();
+        String email = request.getEmail().trim().toLowerCase(java.util.Locale.ROOT);
+        if (userRepository.existsByUsername(username)) {
+            throw new DuplicateUserException("Username already taken: " + username);
         }
-        if (userRepository.existsByEmail(request.getEmail())) {
-            throw new DuplicateUserException("Email already registered: " + request.getEmail());
+        if (userRepository.existsByEmailIgnoreCase(email)) {
+            throw new DuplicateUserException("Email already registered: " + email);
         }
         User user = new User();
-        user.setUsername(request.getUsername());
-        user.setEmail(request.getEmail());
+        user.setUsername(username);
+        user.setEmail(email);
+        user.setAuthProvider("LOCAL");
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
         return UserMapper.toResponse(userRepository.save(user));
     }

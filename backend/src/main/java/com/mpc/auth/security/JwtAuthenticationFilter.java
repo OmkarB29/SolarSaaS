@@ -36,8 +36,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
         String method = request.getMethod();
         // Skip filter for auth endpoints, public 3D preview/stream, h2-console, and OPTIONS preflight requests
-        return path.startsWith("/api/auth/") || 
-               path.startsWith("/h2-console/") || 
+        return path.startsWith("/api/auth/") ||
+               path.startsWith("/oauth2/") ||
+               path.startsWith("/login/oauth2/") ||
+               path.startsWith("/h2-console/") ||
                path.startsWith("/api/model3d/preview-capture") ||
                path.matches("/api/model3d/jobs/[^/]+/model") ||
                path.startsWith("/api/solar/data-layers") ||

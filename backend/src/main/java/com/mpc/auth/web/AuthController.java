@@ -1,9 +1,12 @@
 package com.mpc.auth.web;
 
+import com.mpc.auth.security.oauth2.HttpCookieOAuth2AuthorizationRequestRepository;
 import com.mpc.auth.service.AuthService;
 import com.mpc.auth.web.dto.LoginRequest;
 import com.mpc.auth.web.dto.LoginResponse;
 import com.mpc.auth.web.dto.RegisterRequest;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -19,9 +22,12 @@ import java.util.Map;
 public class AuthController {
 
     private final AuthService authService;
+    private final HttpCookieOAuth2AuthorizationRequestRepository cookieRepository;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService,
+                          HttpCookieOAuth2AuthorizationRequestRepository cookieRepository) {
         this.authService = authService;
+        this.cookieRepository = cookieRepository;
     }
 
     @PostMapping("/register")
@@ -34,5 +40,11 @@ public class AuthController {
     @PostMapping("/login")
     public LoginResponse login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request);
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(HttpServletRequest request, HttpServletResponse response) {
+        cookieRepository.clearOAuthCookies(request, response);
+        return ResponseEntity.noContent().build();
     }
 }

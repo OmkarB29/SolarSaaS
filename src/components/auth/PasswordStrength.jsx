@@ -16,16 +16,16 @@ const PasswordStrength = ({ password }) => {
             className={`h-1.5 rounded-full transition-colors ${
               bar < activeBars
                 ? strength >= 4
-                  ? 'bg-emerald-500'
+                  ? 'bg-[#19C784]'
                   : strength >= 3
-                    ? 'bg-primary-500'
+                    ? 'bg-[#FFB020]'
                     : 'bg-red-400'
-                : 'bg-slate-200'
+                : 'bg-white/10'
             }`}
           />
         ))}
       </div>
-      <div className="mt-2 text-xs font-medium text-slate-500">{password ? labels[strength] : 'Use 8+ characters'}</div>
+      <div className="mt-2 text-xs font-medium text-slate-400">{password ? labels[strength] : 'Use 8+ characters'}</div>
     </div>
   );
 };

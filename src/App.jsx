@@ -4,6 +4,7 @@ import AppLayout from './components/layout/AppLayout';
 import { AuthProvider } from './context/AuthContext';
 import { LanguageProvider } from './context/LanguageContext';
 import ProtectedRoute from './routes/ProtectedRoute';
+import AdminRoute from './routes/AdminRoute';
 import Dashboard from './pages/Dashboard';
 import MapSelection from './pages/MapSelection';
 import Analysis from './pages/Analysis';
@@ -22,6 +23,7 @@ import AdminReports from './pages/AdminReports';
 import AdminAnalytics from './pages/AdminAnalytics';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
+import OAuthCallback from './pages/OAuthCallback';
 
 function App() {
   return (
@@ -31,6 +33,7 @@ function App() {
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/signup" element={<Signup />} />
+            <Route path="/auth/oauth/callback" element={<OAuthCallback />} />
 
             <Route element={<ProtectedRoute />}>
               <Route element={<AppLayout />}>
@@ -47,12 +50,14 @@ function App() {
                 <Route path="proposals" element={<MyProposals />} />
                 <Route path="reports" element={<Reports />} />
                 <Route path="settings" element={<Settings />} />
-                <Route path="admin" element={<AdminDashboard />} />
-                <Route path="admin/users" element={<AdminUsers />} />
-                <Route path="admin/users/:userId" element={<AdminUserDetail />} />
-                <Route path="admin/analyses" element={<AdminAnalyses />} />
-                <Route path="admin/reports" element={<AdminReports />} />
-                <Route path="admin/analytics" element={<AdminAnalytics />} />
+                <Route element={<AdminRoute />}>
+                  <Route path="admin" element={<AdminDashboard />} />
+                  <Route path="admin/users" element={<AdminUsers />} />
+                  <Route path="admin/users/:userId" element={<AdminUserDetail />} />
+                  <Route path="admin/analyses" element={<AdminAnalyses />} />
+                  <Route path="admin/reports" element={<AdminReports />} />
+                  <Route path="admin/analytics" element={<AdminAnalytics />} />
+                </Route>
               </Route>
             </Route>
 

@@ -105,33 +105,37 @@ const Signup = () => {
           error={errors.confirmPassword}
         />
 
-        <label className="flex cursor-pointer items-start gap-3 text-sm text-slate-600">
+        <label className="flex cursor-pointer items-start gap-3 text-sm text-slate-300">
           <input
             type="checkbox"
             checked={form.terms}
             onChange={(event) => updateField('terms', event.target.checked)}
-            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-primary-500 focus:ring-primary-500"
+            className="mt-0.5 h-4 w-4 rounded border-white/25 bg-[#07111F] accent-[#FFB020] focus:ring-[#FFB020]"
           />
           <span>
             I accept the terms and agree to use SolarScope for rooftop feasibility planning.
-            {errors.terms && <span className="mt-1 block text-red-500">{errors.terms}</span>}
+            {errors.terms && <span className="mt-1 block text-xs text-red-400">{errors.terms}</span>}
           </span>
         </label>
 
         <button
           type="submit"
           disabled={isSubmitting}
-          className="group flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-primary-500 px-5 text-sm font-semibold text-white shadow-lg shadow-primary-500/25 transition-all duration-200 hover:-translate-y-0.5 hover:bg-primary-600 disabled:cursor-not-allowed disabled:opacity-70"
+          className="group flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#FFB020] via-[#FF9E0D] to-[#FF8A00] px-5 text-sm font-bold text-[#07111F] shadow-[0_12px_28px_-10px_rgba(255,176,32,0.55)] transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_18px_36px_-10px_rgba(255,176,32,0.75)] active:translate-y-0 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-70"
         >
           {isSubmitting ? 'Creating account...' : 'Create Account'}
-          {!isSubmitting && <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />}
+          {!isSubmitting && <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />}
         </button>
-        {errors.form && <p className="text-sm text-red-500">{errors.form}</p>}
+        {errors.form && (
+          <p className="rounded-xl border border-red-400/30 bg-red-950/35 px-3.5 py-2.5 text-xs font-medium text-red-300">
+            {errors.form}
+          </p>
+        )}
       </form>
 
-      <p className="mt-8 text-center text-sm text-slate-500">
+      <p className="mt-6 text-center text-sm text-slate-400">
         Already have an account?{' '}
-        <Link to="/login" className="font-semibold text-primary-600 transition-colors hover:text-primary-700">
+        <Link to="/login" className="font-semibold text-[#FFB020] transition-colors hover:text-amber-300 hover:underline hover:underline-offset-4">
           Login
         </Link>
       </p>

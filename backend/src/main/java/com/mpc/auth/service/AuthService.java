@@ -12,6 +12,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Locale;
+
 @Service
 public class AuthService {
 
@@ -33,16 +35,21 @@ public class AuthService {
     @Transactional
     public void register(RegisterRequest request) {
         CreateUserRequest createUserRequest = new CreateUserRequest();
-        createUserRequest.setUsername(request.getName());
-        createUserRequest.setEmail(request.getEmail());
+        createUserRequest.setUsername(request.getName().trim());
+        createUserRequest.setEmail(request.getEmail().trim().toLowerCase(Locale.ROOT));
         createUserRequest.setPassword(request.getPassword());
         userService.create(createUserRequest);
     }
 
     @Transactional(readOnly = true)
     public LoginResponse login(LoginRequest request) {
-        User user = userRepository.findByEmail(request.getEmail())
+        String normalizedEmail = request.getEmail().trim().toLowerCase(Locale.ROOT);
+        User user = userRepository.findByEmailIgnoreCase(normalizedEmail)
                 .orElseThrow(() -> new BadCredentialsException("Invalid email or password"));
+
+        if ("GOOGLE".equalsIgnoreCase(user.getAuthProvider())) {
+            throw new BadCredentialsException("This account uses Google Sign-In. Please continue with Google.");
+        }
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
             throw new BadCredentialsException("Invalid email or password");

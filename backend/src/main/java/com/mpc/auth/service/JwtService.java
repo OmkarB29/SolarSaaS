@@ -33,6 +33,7 @@ public class JwtService {
                 .withClaim("username", user.getUsername())
                 .withClaim("email", user.getEmail())
                 .withClaim("role", user.getRole())
+                .withClaim("authProvider", user.getAuthProvider())
                 .withIssuedAt(Date.from(now))
                 .withExpiresAt(Date.from(now.plusMillis(expirationMs)))
                 .sign(algorithm);
