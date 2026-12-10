@@ -223,6 +223,7 @@ const Analysis = () => {
       const weatherAdjustment = activeAnalysis.weatherAdjustmentPercent ?? 0;
 
       const payload = {
+        ...(activeAnalysis.id ? { id: activeAnalysis.id } : {}),
         locationName,
         latitude: activeAnalysis.latitude || 18.5204,
         longitude: activeAnalysis.longitude || 73.8567,

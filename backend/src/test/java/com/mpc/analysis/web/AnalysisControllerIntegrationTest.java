@@ -131,6 +131,88 @@ class AnalysisControllerIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void updatesExistingAnalysisWithoutDuplicatingAndIsolatesAcrossUsers() throws Exception {
+        String userAToken = registerAndLogin("Owner A", "owner.a@example.com");
+        String userBToken = registerAndLogin("Other B", "other.b@example.com");
+
+        String createdJson = mockMvc.perform(post("/api/analysis")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "locationName": "Pune Site",
+                                  "latitude": 18.5204,
+                                  "longitude": 73.8567,
+                                  "roofArea": 588.0,
+                                  "estimatedPanels": 235,
+                                  "monthlyGeneration": 10096,
+                                  "installationCost": 3075680,
+                                  "roi": 33.5,
+                                  "co2Reduction": 99344
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        Long originalId = extractLong(createdJson, "id");
+
+        // Re-submitting with id updates the existing row instead of duplicating it
+        mockMvc.perform(post("/api/analysis")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "id": %d,
+                                  "locationName": "Pune Site",
+                                  "latitude": 18.5204,
+                                  "longitude": 73.8567,
+                                  "roofArea": 500.0,
+                                  "estimatedPanels": 200,
+                                  "monthlyGeneration": 8592,
+                                  "installationCost": 2880000,
+                                  "roi": 30.4,
+                                  "co2Reduction": 84545
+                                }
+                                """.formatted(originalId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(originalId))
+                .andExpect(jsonPath("$.roofArea").value(500.0));
+
+        mockMvc.perform(get("/api/analysis")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+
+        // User B passing User A's analysis id creates User B's own isolated row without modifying User A's
+        mockMvc.perform(post("/api/analysis")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userBToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "id": %d,
+                                  "locationName": "User B Site",
+                                  "latitude": 19.0760,
+                                  "longitude": 72.8777,
+                                  "roofArea": 250.0,
+                                  "estimatedPanels": 100,
+                                  "monthlyGeneration": 4200,
+                                  "installationCost": 1500000,
+                                  "roi": 28.0,
+                                  "co2Reduction": 41000
+                                }
+                                """.formatted(originalId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(org.hamcrest.Matchers.not(originalId.intValue())));
+
+        mockMvc.perform(get("/api/analysis/" + originalId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.locationName").value("Pune Site"));
+    }
+
     private String registerAndLogin(String name, String email) throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)

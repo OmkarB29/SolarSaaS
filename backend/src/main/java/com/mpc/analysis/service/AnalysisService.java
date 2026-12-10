@@ -27,7 +27,9 @@ public class AnalysisService {
     @Transactional
     public AnalysisResponse saveAnalysis(String email, AnalysisRequest request) {
         User user = getUser(email);
-        Analysis analysis = new Analysis();
+        Analysis analysis = (request.getId() != null)
+                ? analysisRepository.findByIdAndUserId(request.getId(), user.getId()).orElseGet(Analysis::new)
+                : new Analysis();
         analysis.setUser(user);
         analysis.setLocationName(request.getLocationName());
         analysis.setLatitude(request.getLatitude());

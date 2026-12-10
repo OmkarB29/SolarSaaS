@@ -317,8 +317,10 @@ public class SolarPotentialService {
                 ? request.getAddress().trim()
                 : "Rooftop Site (" + String.format("%.4f", request.getLatitude()) + ", " + String.format("%.4f", request.getLongitude()) + ")";
 
-        // 1. Atomically create Analysis entry (for History tracking)
-        Analysis analysis = new Analysis();
+        // 1. Reuse existing Analysis owned by this user when analysisId is provided, else create one
+        Analysis analysis = (request.getAnalysisId() != null)
+                ? analysisRepository.findByIdAndUserId(request.getAnalysisId(), user.getId()).orElseGet(Analysis::new)
+                : new Analysis();
         analysis.setUser(user);
         analysis.setLocationName(siteLocation);
         analysis.setLatitude(request.getLatitude());

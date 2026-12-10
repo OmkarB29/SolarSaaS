@@ -63,6 +63,8 @@ const MapSelection = () => {
       : storedRooftop?.roofArea || storedRooftop?.area || 0;
 
   const hasUserSelectedLocation = useRef(Boolean(storedRooftop?.latitude));
+  const savedAnalysisIdRef = useRef(storedRooftop?.analysisId || null);
+  const inFlightSaveRef = useRef(null);
   const weatherDebounceRef = useRef(null);
   const solarDebounceRef = useRef(null);
 
@@ -173,6 +175,7 @@ const MapSelection = () => {
   }, []);
 
   const resetRooftopSelection = useCallback(() => {
+    savedAnalysisIdRef.current = null;
     setPolygonCoordinates([]);
     setObstacles([]);
     setArea(0);
@@ -355,8 +358,28 @@ const MapSelection = () => {
    * Synchronizes the user-drawn rooftop and calculated analysis to ALL tabs in the sidebar
    */
   const syncToAllTabs = useCallback(
-    async (selectedArea, coordinates, solarInsights, currentObstacles = obstacles) => {
+    async (
+      selectedArea,
+      coordinates,
+      solarInsights,
+      currentObstacles = obstacles,
+      { forceNew = false } = {}
+    ) => {
       if (!selectedArea || selectedArea <= 0) return;
+
+      if (!forceNew && inFlightSaveRef.current) {
+        try {
+          await inFlightSaveRef.current;
+        } catch {
+          // Ignore prior save failure and continue with current sync
+        }
+      }
+
+      if (forceNew) {
+        savedAnalysisIdRef.current = null;
+      }
+
+      const targetAnalysisId = forceNew ? null : savedAnalysisIdRef.current || null;
 
       const baseResults = estimateSolarAnalysis(selectedArea);
       const weather = weatherData;
@@ -365,6 +388,7 @@ const MapSelection = () => {
       const nextMetrics = calculatePolygonMetrics(coordinates, currentObstacles);
       const latestAnalysis = {
         ...results,
+        ...(targetAnalysisId ? { id: targetAnalysisId } : {}),
         location: markerLabel,
         locationName: markerLabel,
         address: markerLabel,
@@ -413,6 +437,7 @@ const MapSelection = () => {
         area: selectedArea,
         grossArea: nextMetrics.grossAreaM2,
         obstacleArea: nextMetrics.obstacleAreaM2,
+        ...(targetAnalysisId ? { analysisId: targetAnalysisId } : {}),
         googleSolarData: latestAnalysis.googleSolarData,
         ...(existingJob ? { model3dJob: existingJob } : {}),
       };
@@ -429,27 +454,43 @@ const MapSelection = () => {
         new CustomEvent('solarscope:analysis-updated', { detail: latestAnalysis })
       );
 
-      try {
-        const savedAnalysis = await analysisApiService.saveAnalysis({
-          locationName: markerLabel,
-          latitude: markerPosition[0],
-          longitude: markerPosition[1],
-          roofArea: selectedArea,
-          estimatedPanels: results.panels,
-          monthlyGeneration: results.monthlyGeneration,
-          installationCost: results.installationCost,
-          roi: results.roi,
-          co2Reduction: results.co2Reduction,
-          usableArea: latestAnalysis.usableArea,
-          systemSize: latestAnalysis.systemSize,
-          yearlyGeneration: results.yearlyGeneration,
-          yearlySavings: results.yearlySavings,
-          paybackPeriod: results.paybackPeriod,
-        });
+      const savePromise = analysisApiService.saveAnalysis({
+        ...(targetAnalysisId ? { id: targetAnalysisId } : {}),
+        locationName: markerLabel,
+        latitude: markerPosition[0],
+        longitude: markerPosition[1],
+        roofArea: selectedArea,
+        estimatedPanels: results.panels,
+        monthlyGeneration: results.monthlyGeneration,
+        installationCost: results.installationCost,
+        roi: results.roi,
+        co2Reduction: results.co2Reduction,
+        usableArea: latestAnalysis.usableArea,
+        systemSize: latestAnalysis.systemSize,
+        yearlyGeneration: results.yearlyGeneration,
+        yearlySavings: results.yearlySavings,
+        paybackPeriod: results.paybackPeriod,
+      });
 
+      inFlightSaveRef.current = savePromise;
+
+      try {
+        const savedAnalysis = await savePromise;
+        savedAnalysisIdRef.current = savedAnalysis.id;
+
+        localStorage.setItem(
+          'solarscope.rooftop',
+          JSON.stringify({ ...rooftopData, analysisId: savedAnalysis.id })
+        );
         localStorage.setItem(
           'latestAnalysis',
           JSON.stringify({ ...latestAnalysis, id: savedAnalysis.id })
+        );
+        window.dispatchEvent(new Event('storage'));
+        window.dispatchEvent(
+          new CustomEvent('solarscope:analysis-updated', {
+            detail: { ...latestAnalysis, id: savedAnalysis.id },
+          })
         );
         setSaveFeedback({
           type: 'success',
@@ -461,6 +502,10 @@ const MapSelection = () => {
           type: 'success',
           message: 'Rooftop outline saved locally & synced across all sidebar tabs!',
         });
+      } finally {
+        if (inFlightSaveRef.current === savePromise) {
+          inFlightSaveRef.current = null;
+        }
       }
     },
     [markerPosition, markerLabel, weatherData, obstacles]
@@ -476,7 +521,7 @@ const MapSelection = () => {
       setIsDrawingObstacle(false);
 
       if (coordinates.length >= 3 && calculatedArea > 0) {
-        syncToAllTabs(calculatedArea, coordinates, googleSolarData, obstacles);
+        syncToAllTabs(calculatedArea, coordinates, googleSolarData, obstacles, { forceNew: true });
       } else if (coordinates.length >= 3) {
         persistStoredObstacles(obstacles, coordinates);
       }
@@ -591,6 +636,9 @@ const MapSelection = () => {
       area,
       grossArea: polygonMetrics.grossAreaM2,
       obstacleArea: polygonMetrics.obstacleAreaM2,
+      ...(existingRooftop?.analysisId || savedAnalysisIdRef.current
+        ? { analysisId: existingRooftop?.analysisId || savedAnalysisIdRef.current }
+        : {}),
       googleSolarData,
       ...(existingJob ? { model3dJob: existingJob } : {}),
     };

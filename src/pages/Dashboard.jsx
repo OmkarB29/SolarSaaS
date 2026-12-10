@@ -27,6 +27,7 @@ import StatCard from '../components/ui/StatCard';
 import { Card, CardHeader, CardContent } from '../components/ui/Card';
 import { ChartContainer, SolarChartTooltip } from '../components/ui/Chart';
 import { downloadAnalysisReport, getLatestAnalysis } from '../services/reportService';
+import { analysisApiService } from '../services/analysisApiService';
 import { proposalApiService } from '../services/proposalApiService';
 import { useLanguage } from '../context/LanguageContext';
 import ForecastSection from '../components/forecast/ForecastSection';
@@ -102,6 +103,58 @@ const Dashboard = () => {
         }
       })
       .catch(() => {});
+
+    if (!getLatestAnalysis()) {
+      analysisApiService
+        .getLatestAnalysis()
+        .then((backendLatest) => {
+          if (!isMounted || !backendLatest) return;
+          const formatted = {
+            id: backendLatest.id,
+            location: backendLatest.locationName || backendLatest.location || 'Rooftop Site',
+            locationName: backendLatest.locationName || backendLatest.location || 'Rooftop Site',
+            latitude: backendLatest.latitude,
+            longitude: backendLatest.longitude,
+            roofArea: backendLatest.roofArea || 0,
+            usableArea:
+              backendLatest.usableArea ||
+              (backendLatest.estimatedPanels ? backendLatest.estimatedPanels * 2.5 : 0),
+            systemSize:
+              backendLatest.systemSize ||
+              (backendLatest.estimatedPanels
+                ? Number((backendLatest.estimatedPanels * 0.4).toFixed(1))
+                : 0),
+            panels: backendLatest.estimatedPanels || 0,
+            estimatedPanels: backendLatest.estimatedPanels || 0,
+            monthlyGeneration: backendLatest.monthlyGeneration || 0,
+            yearlyGeneration:
+              backendLatest.annualGeneration ||
+              (backendLatest.monthlyGeneration ? backendLatest.monthlyGeneration * 12 : 0),
+            annualGeneration:
+              backendLatest.annualGeneration ||
+              (backendLatest.monthlyGeneration ? backendLatest.monthlyGeneration * 12 : 0),
+            installationCost: backendLatest.installationCost || 0,
+            yearlySavings:
+              backendLatest.annualSavings ||
+              (backendLatest.monthlyGeneration ? backendLatest.monthlyGeneration * 12 * 8.5 : 0),
+            annualSavings:
+              backendLatest.annualSavings ||
+              (backendLatest.monthlyGeneration ? backendLatest.monthlyGeneration * 12 * 8.5 : 0),
+            roi: backendLatest.roi || 0,
+            co2Reduction: backendLatest.co2Reduction || 0,
+            paybackPeriod: backendLatest.paybackPeriod || 0,
+            createdAt: backendLatest.createdAt,
+          };
+          setLatestAnalysis(formatted);
+          try {
+            localStorage.setItem('latestAnalysis', JSON.stringify(formatted));
+          } catch {
+            // ignore
+          }
+        })
+        .catch(() => {});
+    }
+
     return () => {
       isMounted = false;
     };

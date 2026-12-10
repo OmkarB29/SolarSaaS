@@ -4,6 +4,19 @@ const AUTH_KEY = 'solarscope.auth';
 const SESSION_KEY = 'solarscope.session';
 const SESSION_EXPIRED_KEY = 'solarscope.session_expired';
 const OAUTH_PENDING_KEY = 'solarscope.oauth.pending';
+const WORKSPACE_OWNER_KEY = 'solarscope.workspace.owner';
+const WORKSPACE_STORAGE_KEYS = [
+  'solarscope.rooftop',
+  'latestAnalysis',
+  'solarscope.latestAnalysis',
+  'solarscope.model3dJob',
+  'solarscope.model3dHistory',
+  'solarscope.meshy.latestModel',
+  'solarscope.meshy.generations',
+  'solarscope.notifications.seenAt',
+];
+
+const normalizeEmail = (email) => (email ? String(email).trim().toLowerCase() : '');
 
 const OAUTH_ERROR_MESSAGES = {
   oauth_cancelled: 'Google sign-in was cancelled. You can try again or sign in with email and password.',
@@ -106,6 +119,37 @@ const clearAuthStorage = () => {
   sessionStorage.removeItem(OAUTH_PENDING_KEY);
 };
 
+const clearWorkspaceStorage = () => {
+  try {
+    WORKSPACE_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
+    localStorage.removeItem(WORKSPACE_OWNER_KEY);
+    window.dispatchEvent(new Event('storage'));
+    window.dispatchEvent(new CustomEvent('solarscope:analysis-updated', { detail: null }));
+  } catch {
+    // Ignore storage cleanup errors
+  }
+};
+
+const prepareWorkspaceForUser = (email, { forceReset = false } = {}) => {
+  const nextOwner = normalizeEmail(email);
+  try {
+    const previousAuth = readJson(localStorage, AUTH_KEY, null) || readJson(sessionStorage, SESSION_KEY, null);
+    const previousOwner =
+      normalizeEmail(localStorage.getItem(WORKSPACE_OWNER_KEY)) ||
+      normalizeEmail(previousAuth?.user?.email);
+    const hasUntaggedWorkspace = WORKSPACE_STORAGE_KEYS.some((key) => localStorage.getItem(key) !== null);
+
+    if (forceReset || !nextOwner || (previousOwner && previousOwner !== nextOwner) || (!previousOwner && hasUntaggedWorkspace)) {
+      clearWorkspaceStorage();
+    }
+    if (nextOwner) {
+      localStorage.setItem(WORKSPACE_OWNER_KEY, nextOwner);
+    }
+  } catch {
+    // Ignore storage owner sync errors
+  }
+};
+
 export const authService = {
   getStoredAuth() {
     const storedAuth = readJson(localStorage, AUTH_KEY, null) || readJson(sessionStorage, SESSION_KEY, null);
@@ -175,6 +219,7 @@ export const authService = {
       authenticatedAt: new Date().toISOString(),
     };
 
+    prepareWorkspaceForUser(authPayload.user.email);
     clearAuthStorage();
     sessionStorage.removeItem(SESSION_EXPIRED_KEY);
     writeJson(remember ? localStorage : sessionStorage, remember ? AUTH_KEY : SESSION_KEY, authPayload);
@@ -281,6 +326,7 @@ export const authService = {
       authenticatedAt: new Date().toISOString(),
     };
 
+    prepareWorkspaceForUser(authPayload.user.email);
     clearAuthStorage();
     sessionStorage.removeItem(SESSION_EXPIRED_KEY);
     // Avoid persisting OAuth session tokens in localStorage unless explicitly opted into remember-me
@@ -316,6 +362,8 @@ export const authService = {
       authenticatedAt: new Date().toISOString(),
     };
 
+    clearAuthStorage();
+    prepareWorkspaceForUser(authPayload.user.email, { forceReset: true });
     writeJson(localStorage, AUTH_KEY, authPayload);
     sessionStorage.removeItem(SESSION_KEY);
     sessionStorage.removeItem(SESSION_EXPIRED_KEY);
@@ -325,6 +373,7 @@ export const authService = {
 
   logout() {
     clearAuthStorage();
+    clearWorkspaceStorage();
     try {
       fetch(apiUrl('/api/auth/logout'), {
         method: 'POST',

@@ -166,6 +166,82 @@ class SolarControllerIntegrationTest {
                 .andExpect(jsonPath("$.length()").value(0));
     }
 
+    @Test
+    void testSaveSolarPotentialReusesOwnersAnalysisWithoutDuplicatingHistory() throws Exception {
+        String userAToken = registerAndLogin("Dedup A", "dedup.a@example.com");
+        String userBToken = registerAndLogin("Dedup B", "dedup.b@example.com");
+
+        String initialAnalysis = mockMvc.perform(post("/api/analysis")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "locationName": "Your current location",
+                                  "latitude": 18.5204,
+                                  "longitude": 73.8567,
+                                  "roofArea": 588.0,
+                                  "estimatedPanels": 235,
+                                  "monthlyGeneration": 10096,
+                                  "installationCost": 3075680,
+                                  "roi": 33.5,
+                                  "co2Reduction": 99344
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+
+        Long analysisId = objectMapper.readTree(initialAnalysis).get("id").asLong();
+
+        // Saving Solar Potential linked to analysisId reuses the existing Analysis row
+        mockMvc.perform(post("/api/solar/potential")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "analysisId": %d,
+                                  "latitude": 18.5204,
+                                  "longitude": 73.8567,
+                                  "address": "Your current location",
+                                  "roofAreaM2": 588.0,
+                                  "estimatedPanelCount": 220,
+                                  "systemSizeKWp": 88.0,
+                                  "annualGenerationKwh": 138228.0,
+                                  "annualSavings": 1105824.0,
+                                  "paybackYears": 3.6,
+                                  "carbonOffsetKg": 113347.0
+                                }
+                                """.formatted(analysisId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.analysisId").value(analysisId));
+
+        mockMvc.perform(get("/api/analysis")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value(analysisId));
+
+        // User B passing User A's analysisId creates User B's own isolated analysis instead
+        mockMvc.perform(post("/api/solar/potential")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userBToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "analysisId": %d,
+                                  "latitude": 19.0760,
+                                  "longitude": 72.8777,
+                                  "address": "Other Account Site",
+                                  "roofAreaM2": 120.0
+                                }
+                                """.formatted(analysisId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.analysisId").value(org.hamcrest.Matchers.not(analysisId.intValue())));
+
+        mockMvc.perform(get("/api/analysis")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+    }
+
     private String registerAndLogin(String name, String email) throws Exception {
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)

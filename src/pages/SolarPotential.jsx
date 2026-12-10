@@ -349,6 +349,24 @@ const SolarPotential = () => {
       const saved = await solarApiService.saveSolarPotential(payload);
       if (saved?.analysisId) {
         setActiveAnalysisId(saved.analysisId);
+        try {
+          const existingRooftop = getStoredRooftop();
+          if (existingRooftop) {
+            localStorage.setItem(
+              'solarscope.rooftop',
+              JSON.stringify({ ...existingRooftop, analysisId: saved.analysisId })
+            );
+          }
+          const existingAnalysis = getStoredAnalysis();
+          if (existingAnalysis) {
+            localStorage.setItem(
+              'latestAnalysis',
+              JSON.stringify({ ...existingAnalysis, id: saved.analysisId })
+            );
+          }
+        } catch {
+          // Ignore storage sync error
+        }
       }
       setSolarData((prev) =>
         prev
