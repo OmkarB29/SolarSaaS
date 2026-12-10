@@ -41,7 +41,7 @@ public class EmailService {
     private final EmailHistoryRepository emailHistoryRepository;
     private final PdfGenerationService pdfGenerationService;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final HttpClient httpClient = HttpClient.newBuilder()
+    private HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .build();
 
@@ -62,6 +62,9 @@ public class EmailService {
 
     @Value("${brevo.api.key:${BREVO_API_KEY:}}")
     private String brevoApiKey;
+
+    @Value("${brevo.sender.email:${BREVO_SENDER_EMAIL:}}")
+    private String brevoSenderEmail;
 
     private final NumberFormat numberFormat = NumberFormat.getNumberInstance(new Locale("en", "IN"));
 
@@ -128,12 +131,15 @@ public class EmailService {
 
             String htmlBody = buildHtmlBody(user, analysis, solarData, lang, resolvedReportId, overrideCustomerName);
 
-            if (isResendConfigured()) {
+            if (isBrevoConfigured()) {
+                String recipientDisplay = (overrideCustomerName != null && !overrideCustomerName.isBlank())
+                        ? overrideCustomerName.trim()
+                        : user.getUsername();
+                log.info("[AUTO-EMAIL] Sending synchronized SolarScope ({}) report [{}] to {} via Brevo HTTPS API...", lang, resolvedFilename, recipientEmail);
+                sendViaBrevoHttp(recipientEmail, recipientDisplay, subject, htmlBody, pdfBytes, resolvedFilename);
+            } else if (isResendConfigured()) {
                 log.info("[AUTO-EMAIL] Sending synchronized SolarScope ({}) report [{}] to {} via Resend HTTPS API...", lang, resolvedFilename, recipientEmail);
                 sendViaResendHttp(recipientEmail, subject, htmlBody, pdfBytes, resolvedFilename);
-            } else if (isBrevoConfigured()) {
-                log.info("[AUTO-EMAIL] Sending synchronized SolarScope ({}) report [{}] to {} via Brevo HTTPS API...", lang, resolvedFilename, recipientEmail);
-                sendViaBrevoHttp(recipientEmail, user.getUsername(), subject, htmlBody, pdfBytes, resolvedFilename);
             } else {
                 log.info("[AUTO-EMAIL] Sending synchronized SolarScope ({}) report [{}] to {} via SMTP ({}:{})...", lang, resolvedFilename, recipientEmail, mailHost, mailPort);
                 sendViaSmtp(recipientEmail, subject, htmlBody, pdfBytes, resolvedFilename);
@@ -223,9 +229,11 @@ public class EmailService {
                 "content", base64Pdf
         );
 
-        String senderEmail = (mailUsername != null && mailUsername.contains("@")) ? mailUsername.trim() : "solarsaas.project@gmail.com";
+        String senderEmail = (brevoSenderEmail != null && brevoSenderEmail.contains("@"))
+                ? brevoSenderEmail.trim()
+                : ((mailUsername != null && mailUsername.contains("@")) ? mailUsername.trim() : "solarsaas.project@gmail.com");
         Map<String, Object> sender = Map.of(
-                "name", "SolarScope CleanEnergy",
+                "name", "SolarScope Intelligence",
                 "email", senderEmail
         );
 

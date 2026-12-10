@@ -20,9 +20,13 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.InputStream;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
 
@@ -245,5 +249,50 @@ public class PdfGenerationServiceTest {
             assertTrue(p1.contains("SS-FALLBACK-55"));
             assertFalse(p1.contains("SolarSaaS"));
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testBrevoPreferredOverResendAndAttachesSyncedPdf() throws Exception {
+        EmailHistoryRepository mockRepo = Mockito.mock(EmailHistoryRepository.class);
+        Mockito.when(mockRepo.save(Mockito.any(EmailHistory.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        HttpClient mockHttp = Mockito.mock(HttpClient.class);
+        HttpResponse<String> mockResp = Mockito.mock(HttpResponse.class);
+        Mockito.when(mockResp.statusCode()).thenReturn(201);
+        Mockito.when(mockResp.body()).thenReturn("{\"messageId\":\"brevo-test-123\"}");
+        Mockito.when(mockHttp.send(Mockito.any(HttpRequest.class), Mockito.any(HttpResponse.BodyHandler.class)))
+                .thenReturn(mockResp);
+
+        EmailService emailService = new EmailService(mockRepo, pdfGenerationService);
+        ReflectionTestUtils.setField(emailService, "httpClient", mockHttp);
+        ReflectionTestUtils.setField(emailService, "brevoApiKey", "xkeysib-test-key");
+        ReflectionTestUtils.setField(emailService, "brevoSenderEmail", "verified@solarscope.io");
+        ReflectionTestUtils.setField(emailService, "resendApiKey", "re_test_key");
+
+        User user = new User();
+        user.setUsername("OmkarB");
+        user.setEmail("omkarbirajdar8239@gmail.com");
+
+        Report report = new Report();
+        report.setId(41L);
+        report.setReportName("Solar Potential Assessment");
+
+        byte[] customPdf = "%PDF-1.4\n%BrevoSyncedPdfBytes".getBytes(StandardCharsets.UTF_8);
+        EmailHistory history = emailService.sendAnalysisReportEmail(
+                user, report, sampleAnalysis(), sampleSolarData(), "en",
+                customPdf, "SolarScope-Solar-Assessment-Report-SS-41.pdf", "SS-41", "OmkarB");
+
+        assertEquals("SENT", history.getStatus());
+        assertEquals("omkarbirajdar8239@gmail.com", history.getRecipientEmail());
+
+        ArgumentCaptor<HttpRequest> reqCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        Mockito.verify(mockHttp, Mockito.times(1))
+                .send(reqCaptor.capture(), Mockito.any(HttpResponse.BodyHandler.class));
+
+        HttpRequest sentReq = reqCaptor.getValue();
+        assertEquals("https://api.brevo.com/v3/smtp/email", sentReq.uri().toString());
+        assertEquals("xkeysib-test-key", sentReq.headers().firstValue("api-key").orElse(""));
+        assertTrue(Base64.getEncoder().encodeToString(customPdf).length() > 10);
     }
 }

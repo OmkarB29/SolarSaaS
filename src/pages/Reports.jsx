@@ -208,12 +208,13 @@ const Reports = () => {
       await refreshHistory();
       if (res?.emailStatus === 'SENT') {
         setSuccessNotice(`Report "${report.reportName}" re-sent to your email successfully!`);
+        setTimeout(() => setSuccessNotice(''), 5000);
       } else if (res?.emailStatus === 'FAILED') {
-        setSuccessNotice(`Re-send logged: ${res.emailMessage || 'SMTP credentials not configured'}`);
+        setError(res.emailMessage || 'Email delivery failed. Verify your email provider configuration.');
       } else {
         setSuccessNotice(`Report re-sent successfully.`);
+        setTimeout(() => setSuccessNotice(''), 5000);
       }
-      setTimeout(() => setSuccessNotice(''), 5000);
     } catch (err) {
       setError(err.message || 'Failed to re-send email');
     } finally {
