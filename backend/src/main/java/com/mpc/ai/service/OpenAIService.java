@@ -116,7 +116,7 @@ public class OpenAIService {
                 - Rooftop Area: %.1f m²
                 - Usable Area: %.1f m²
                 - System Capacity: %.1f kWp
-                - Panel Count: %d modules (550W Tier-1 Monocrystalline)
+                - Panel Count: %d modules
                 - Carbon Offset: %.0f kg CO₂/year
                 - Equivalent Homes Powered: %.1f homes
                 - Peak Sun Hours: %.1f hrs/day
@@ -186,6 +186,8 @@ public class OpenAIService {
             dto.setAnnualSavings(request.getAnnualSavings());
             dto.setPaybackPeriod(request.getPaybackPeriod());
             dto.setGeneratedAt(Instant.now());
+            dto.setAdvisorSource("OPENAI_LIVE");
+            dto.setModelUsed(model);
 
             dto.setExecutiveSummary(parsed.path("executiveSummary").asText(""));
             dto.setInstallationAssessment(normalizeAssessment(parsed.path("installationAssessment").asText("Good")));
@@ -250,6 +252,8 @@ public class OpenAIService {
         dto.setAnnualSavings(savings);
         dto.setPaybackPeriod(payback);
         dto.setGeneratedAt(Instant.now());
+        dto.setAdvisorSource("DETERMINISTIC_FALLBACK");
+        dto.setModelUsed("deterministic-heuristics");
 
         // 1. Installation Assessment
         if (score >= 85.0) {
@@ -309,7 +313,7 @@ public class OpenAIService {
             recs.add("Proceed with installation while positioning panels to mitigate seasonal shading.");
         }
 
-        recs.add(String.format("Deploy Tier-1 %d-panel monocrystalline array (%.1f kWp) with an efficiency rating of 21%% or higher.", panels, systemSize));
+        recs.add(String.format("Deploy a %d-panel monocrystalline array sized at %.1f kWp across the usable rooftop area.", panels, systemSize));
 
         if ("Recommended".equals(dto.getBatteryRecommendation())) {
             recs.add("Integrate a dedicated LiFePO4 battery energy storage system to provide peak shaving and grid outage protection.");

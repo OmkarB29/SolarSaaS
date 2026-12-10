@@ -37,7 +37,7 @@ export const solarApiService = {
   /**
    * Technical rooftop assessment from PVGIS API & Open-Meteo Weather API
    */
-  async getSolarPotential(latitude, longitude, roofArea = 0, address = '') {
+  async getSolarPotential(latitude, longitude, roofArea = 0, address = '', signal = undefined) {
     const query = new URLSearchParams({
       latitude: String(latitude),
       longitude: String(longitude),
@@ -51,6 +51,7 @@ export const solarApiService = {
 
     const response = await fetch(apiUrl(`/api/solar/potential?${query.toString()}`), {
       headers: getAuthHeaders(),
+      signal,
     });
 
     if (!response.ok) {

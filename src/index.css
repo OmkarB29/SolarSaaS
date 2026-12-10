@@ -5,8 +5,21 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --solar-midnight: #0B1424;
+    --solar-deep-navy: #101E32;
+    --solar-gold: #F5A623;
+    --solar-amber: #FFC857;
+    --solar-green: #10B981;
+    --solar-bg: #F5F7FB;
+    --solar-text-primary: #172033;
+    --solar-text-secondary: #64748B;
+  }
+
   body {
-    @apply bg-slate-50 text-slate-900 font-sans antialiased;
+    background-color: #F5F7FB;
+    color: #172033;
+    @apply font-sans antialiased;
   }
 }
 
@@ -221,6 +234,181 @@
   transition: background-color 5000s ease-in-out 0s;
 }
 
+/* ============================================================
+   SolarScope Living Intelligence Dashboard — Ambient Motion
+   ============================================================ */
+
+@keyframes dashAmbientShift {
+  0% {
+    transform: translate3d(-1.5%, -1%, 0) scale(1);
+    opacity: 0.75;
+  }
+  50% {
+    transform: translate3d(1.5%, 1%, 0) scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-0.5%, 1.5%, 0) scale(1.01);
+    opacity: 0.85;
+  }
+}
+
+@keyframes dashFloatParticle {
+  0% {
+    transform: translate3d(0, 14px, 0) scale(0.85);
+    opacity: 0;
+  }
+  20% {
+    opacity: var(--p-opacity, 0.45);
+  }
+  80% {
+    opacity: var(--p-opacity, 0.45);
+  }
+  100% {
+    transform: translate3d(var(--p-drift, 14px), -54px, 0) scale(1.05);
+    opacity: 0;
+  }
+}
+
+@keyframes dashHeaderShimmer {
+  0%,
+  15% {
+    transform: translate3d(-120%, 0, 0);
+    opacity: 0;
+  }
+  45% {
+    opacity: 0.85;
+  }
+  75% {
+    transform: translate3d(260%, 0, 0);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(260%, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes dashCardEnter {
+  0% {
+    opacity: 0.1;
+    transform: translate3d(0, 12px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dashPulseLine {
+  0% {
+    background-position: -150% 0;
+  }
+  100% {
+    background-position: 250% 0;
+  }
+}
+
+.animate-dash-ambient {
+  animation: dashAmbientShift 26s ease-in-out infinite alternate;
+}
+
+@keyframes heroSkyGlow {
+  0% {
+    opacity: 0.58;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 0.65;
+    transform: scale(1.01);
+  }
+}
+
+.animate-hero-sky-glow {
+  animation: heroSkyGlow 28s ease-in-out infinite alternate;
+}
+
+.animate-dash-float {
+  animation: dashFloatParticle var(--p-duration, 14s) ease-in-out var(--p-delay, 0s) infinite;
+}
+
+.animate-dash-shimmer {
+  animation: dashHeaderShimmer 9s ease-in-out infinite;
+}
+
+.animate-dash-enter {
+  animation: dashCardEnter 0.5s cubic-bezier(0.16, 1, 0.3, 1) var(--dash-stagger, 0ms) both;
+}
+
+.animate-dash-pulse-line {
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: dashPulseLine 6.5s linear infinite;
+}
+
+@keyframes dashPopoverIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-popover-in {
+  animation: dashPopoverIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes solarMapDashFlow {
+  0% {
+    stroke-dashoffset: 36;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.solar-map-animated-outline {
+  animation: solarMapDashFlow 2.6s linear infinite;
+}
+
+@keyframes solarIndeterminateProgress {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.animate-solar-progress {
+  width: 42%;
+  animation: solarIndeterminateProgress 1.6s ease-in-out infinite;
+}
+
+.solar-sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.solar-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.solar-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+.solar-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 166, 35, 0.45);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-solar-atmosphere,
   .animate-solar-sunrise,
@@ -232,7 +420,16 @@
   .animate-solar-energy-pulse,
   .animate-auth-card,
   .animate-auth-fade-up,
-  .animate-solar-star {
+  .animate-solar-star,
+  .animate-dash-ambient,
+  .animate-dash-float,
+  .animate-dash-shimmer,
+  .animate-dash-enter,
+  .animate-dash-pulse-line,
+  .animate-hero-sky-glow,
+  .animate-popover-in,
+  .solar-map-animated-outline,
+  .animate-solar-progress {
     animation: none !important;
     transform: none !important;
     opacity: 1 !important;

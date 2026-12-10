@@ -1,4 +1,4 @@
-import { area as turfArea, polygon as turfPolygon } from '@turf/turf';
+import { area as turfArea, difference as turfDifference, featureCollection as turfFeatureCollection, polygon as turfPolygon } from '@turf/turf';
 
 const PANEL_AREA = 2.5; // Average space footprint per 400W module (including maintenance gaps)
 const PANEL_WATTAGE_KW = 0.40; // 400W standard commercial tier-1 module
@@ -36,42 +36,85 @@ export const getPricingTierName = (capacityKw) => {
   return 'Industrial / Campus';
 };
 
+const toClosedTurfPolygon = (coordinates) => {
+  if (!Array.isArray(coordinates) || coordinates.length < 3) return null;
+  try {
+    const ring = coordinates
+      .map((pt) => (Array.isArray(pt) ? [Number(pt[1]), Number(pt[0])] : [Number(pt.lng), Number(pt.lat)]))
+      .filter((pt) => Number.isFinite(pt[0]) && Number.isFinite(pt[1]));
+    if (ring.length < 3) return null;
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    const closedRing = first[0] === last[0] && first[1] === last[1] ? ring : [...ring, first];
+    if (closedRing.length < 4) return null;
+    return turfPolygon([closedRing]);
+  } catch {
+    return null;
+  }
+};
+
 /**
  * Calculates high-precision geodesic metrics for a rooftop polygon:
- * - Area in square meters (m²) and square feet (sq ft)
+ * - Gross, obstacle-excluded, and net usable area in m² and sq ft
  * - Exact side lengths for each edge (meters)
  * - Total perimeter (meters)
  * - Estimated physical length × width dimensions
  */
-export const calculatePolygonMetrics = (coordinates) => {
+export const calculatePolygonMetrics = (coordinates, obstacles = []) => {
   if (!coordinates || coordinates.length < 3) {
     return {
       areaM2: 0,
+      netAreaM2: 0,
+      grossAreaM2: 0,
+      obstacleAreaM2: 0,
       areaSqFt: 0,
+      grossAreaSqFt: 0,
       perimeterMeters: 0,
       sideLengths: [],
       dimensionsSummary: '-',
     };
   }
 
-  // 1. Calculate Geodesic Area (Google Maps spherical if ready, or Turf WGS84)
-  let areaM2 = 0;
+  // 1. Calculate Geodesic Gross Area (Google Maps spherical if ready, or Turf WGS84)
+  const roofPoly = toClosedTurfPolygon(coordinates);
+  const grossTurfArea = roofPoly ? turfArea(roofPoly) : 0;
+
+  let grossAreaM2 = 0;
   if (typeof window !== 'undefined' && window.google?.maps?.geometry?.spherical?.computeArea) {
     try {
       const path = coordinates.map((pt) =>
         Array.isArray(pt) ? new window.google.maps.LatLng(pt[0], pt[1]) : new window.google.maps.LatLng(pt.lat, pt.lng)
       );
-      areaM2 = Math.round(window.google.maps.geometry.spherical.computeArea(path));
+      grossAreaM2 = Math.round(window.google.maps.geometry.spherical.computeArea(path));
     } catch {}
   }
 
-  if (!areaM2) {
-    const ring = coordinates.map((pt) => (Array.isArray(pt) ? [pt[1], pt[0]] : [pt.lng, pt.lat]));
-    const firstPoint = ring[0];
-    const lastPoint = ring[ring.length - 1];
-    const closedRing =
-      firstPoint[0] === lastPoint[0] && firstPoint[1] === lastPoint[1] ? ring : [...ring, firstPoint];
-    areaM2 = Math.round(turfArea(turfPolygon([closedRing])));
+  if (!grossAreaM2) {
+    grossAreaM2 = Math.round(grossTurfArea);
+  }
+
+  // 1b. Subtract geometric obstacle exclusions clipped inside the rooftop boundary
+  let netAreaM2 = grossAreaM2;
+  let obstacleAreaM2 = 0;
+
+  if (Array.isArray(obstacles) && obstacles.length > 0 && roofPoly && grossTurfArea > 0) {
+    const validObstaclePolys = obstacles.map(toClosedTurfPolygon).filter(Boolean);
+
+    if (validObstaclePolys.length > 0) {
+      let netTurfArea = grossTurfArea;
+      try {
+        const remaining = turfDifference(turfFeatureCollection([roofPoly, ...validObstaclePolys]));
+        netTurfArea = remaining ? turfArea(remaining) : 0;
+      } catch {
+        // Safe fallback if a user draws a self-intersecting ring
+        const rawObsSum = validObstaclePolys.reduce((sum, obsPoly) => sum + turfArea(obsPoly), 0);
+        netTurfArea = Math.max(0, grossTurfArea - rawObsSum);
+      }
+
+      const netRatio = Math.max(0, Math.min(1, netTurfArea / grossTurfArea));
+      netAreaM2 = Math.max(0, Math.round(grossAreaM2 * netRatio));
+      obstacleAreaM2 = Math.max(0, grossAreaM2 - netAreaM2);
+    }
   }
 
   // 2. Calculate physical length of each drawn edge in meters
@@ -109,7 +152,8 @@ export const calculatePolygonMetrics = (coordinates) => {
   }
 
   perimeterMeters = Math.round(perimeterMeters * 10) / 10;
-  const areaSqFt = Math.round(areaM2 * 10.7639);
+  const areaSqFt = Math.round(netAreaM2 * 10.7639);
+  const grossAreaSqFt = Math.round(grossAreaM2 * 10.7639);
 
   // 3. Extract bounding dimensions (~Length × ~Width)
   const sortedSides = [...sideLengths].sort((a, b) => b - a);
@@ -118,16 +162,20 @@ export const calculatePolygonMetrics = (coordinates) => {
   const dimensionsSummary = `~${approxLength}m × ~${approxWidth}m`;
 
   return {
-    areaM2,
+    areaM2: netAreaM2,
+    netAreaM2,
+    grossAreaM2,
+    obstacleAreaM2,
     areaSqFt,
+    grossAreaSqFt,
     perimeterMeters,
     sideLengths,
     dimensionsSummary,
   };
 };
 
-export const calculateRooftopArea = (coordinates) => {
-  return calculatePolygonMetrics(coordinates).areaM2;
+export const calculateRooftopArea = (coordinates, obstacles = []) => {
+  return calculatePolygonMetrics(coordinates, obstacles).areaM2;
 };
 
 export const estimateSolarAnalysis = (areaSqm) => {

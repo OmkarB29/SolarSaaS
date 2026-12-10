@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, Suspense, useRef } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { Canvas, useThree, useFrame } from '@react-three/fiber';
 import { OrbitControls, useGLTF } from '@react-three/drei';
+import { calculatePolygonMetrics } from '../../services/solarAnalysisService';
 
 // Persistent in-memory GLB blob cache to prevent revoking active models across tab switches
 const glbBlobCache = new Map();
@@ -12,15 +13,19 @@ import {
   EyeOff,
   Info,
   Loader2,
-  Sparkles,
-  Layers,
   Maximize2,
   Minimize2,
   Box,
   Palette,
   ShieldCheck,
   CheckCircle2,
-  Zap
+  Zap,
+  Sun,
+  RotateCw,
+  RefreshCcw,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { model3dService } from '../../services/model3dService';
 import { fetchSolarDataLayers, fetchGeoTiffArrayBuffer, parseSolarDsm } from '../../utils/solarDsmParser';
@@ -105,10 +110,10 @@ class CanvasErrorBoundary extends React.Component {
     if (this.state.hasError) {
       return (
         this.props.fallback || (
-          <div className="flex flex-col items-center justify-center w-full h-80 bg-slate-950 p-4 text-center">
-            <AlertCircle size={28} className="text-amber-400 mb-2" />
+          <div className="flex flex-col items-center justify-center w-full h-80 bg-[#0B1424] p-4 text-center">
+            <AlertCircle size={28} className="text-[#F5A623] mb-2" />
             <span className="text-xs font-semibold text-white">3D Viewport Encountered an Issue</span>
-            <span className="text-2xs text-slate-400 mt-1 max-w-sm">
+            <span className="text-[11px] text-slate-400 mt-1 max-w-sm">
               The 3D model could not be displayed, but your measured CAD geometry and panel optimization calculations remain completely intact.
             </span>
           </div>
@@ -243,6 +248,148 @@ function GlbMeshModel({
   );
 }
 
+// Cached monocrystalline photovoltaic silicon cell CanvasTexture
+let cachedPvCellTexture = null;
+function getPvCellTexture() {
+  if (cachedPvCellTexture) return cachedPvCellTexture;
+  if (typeof document === 'undefined') return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Deep monocrystalline sapphire base
+  const grad = ctx.createLinearGradient(0, 0, 256, 256);
+  grad.addColorStop(0, '#07142b');
+  grad.addColorStop(0.5, '#0d2552');
+  grad.addColorStop(1, '#081836');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle backsheet grid & wafer cells (6 columns x 10 rows)
+  const cols = 6;
+  const rows = 10;
+  const cellW = 256 / cols;
+  const cellH = 256 / rows;
+
+  for (let c = 0; c < cols; c++) {
+    for (let r = 0; r < rows; r++) {
+      const x = c * cellW;
+      const y = r * cellH;
+      ctx.fillStyle = (c + r) % 2 === 0 ? 'rgba(37, 99, 235, 0.10)' : 'rgba(15, 23, 42, 0.16)';
+      ctx.fillRect(x + 1.5, y + 1.5, cellW - 3, cellH - 3);
+
+      // Fine horizontal collector fingers
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+      ctx.lineWidth = 0.6;
+      for (let f = 1; f <= 3; f++) {
+        const fy = y + (cellH / 4) * f;
+        ctx.beginPath();
+        ctx.moveTo(x + 2, fy);
+        ctx.lineTo(x + cellW - 2, fy);
+        ctx.stroke();
+      }
+
+      // Twin vertical metallic silver busbars per cell
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.42)';
+      ctx.fillRect(x + cellW * 0.32, y + 1, 1.1, cellH - 2);
+      ctx.fillRect(x + cellW * 0.68, y + 1, 1.1, cellH - 2);
+    }
+  }
+
+  // EVA cell-divider seams & diamond chamfers
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.28)';
+  ctx.lineWidth = 1.4;
+  for (let c = 1; c < cols; c++) {
+    ctx.beginPath();
+    ctx.moveTo(c * cellW, 0);
+    ctx.lineTo(c * cellW, 256);
+    ctx.stroke();
+  }
+  for (let r = 1; r < rows; r++) {
+    ctx.beginPath();
+    ctx.moveTo(0, r * cellH);
+    ctx.lineTo(256, r * cellH);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  cachedPvCellTexture = tex;
+  return tex;
+}
+
+/**
+ * Smooth Camera Viewpoint Controller synced with OrbitControls
+ */
+function CameraRig({ controlsRef, preset, trigger, footprintDim, targetHeight, sunPosition }) {
+  const { camera } = useThree();
+  const animRef = useRef({
+    active: false,
+    goalPos: new THREE.Vector3(),
+    goalTarget: new THREE.Vector3(),
+  });
+
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    const cancel = () => {
+      animRef.current.active = false;
+    };
+    controls.addEventListener('start', cancel);
+    return () => controls.removeEventListener('start', cancel);
+  }, [controlsRef]);
+
+  useEffect(() => {
+    if (trigger === 0) return;
+    const d = Math.max(22, footprintDim || 28);
+    const ty = Math.max(2, (targetHeight || 6) * 0.35);
+    animRef.current.goalTarget.set(0, ty, 0);
+
+    if (preset === 'top') {
+      animRef.current.goalPos.set(0.05, Math.max(30, d * 1.45), 0.05);
+    } else if (preset === 'side') {
+      animRef.current.goalPos.set(d * 1.18, Math.max(8, (targetHeight || 6) * 0.85 + 4), d * 0.22);
+    } else if (preset === 'sun') {
+      const sx = sunPosition?.[0] ?? d * 0.8;
+      const sy = sunPosition?.[1] ?? d * 0.7;
+      const sz = sunPosition?.[2] ?? d * 0.7;
+      const len = Math.hypot(sx, sy, sz) || 1;
+      const dist = Math.max(28, d * 1.12);
+      animRef.current.goalPos.set((sx / len) * dist, Math.max(12, (sy / len) * dist), (sz / len) * dist);
+    } else {
+      // 'iso' default hero angle
+      animRef.current.goalPos.set(d * 0.65, Math.max(16, d * 0.72), d * 0.98);
+    }
+    animRef.current.active = true;
+  }, [trigger, preset, footprintDim, targetHeight, sunPosition]);
+
+  useFrame((_, delta) => {
+    if (!animRef.current.active) return;
+    const controls = controlsRef.current;
+    const step = 1 - Math.exp(-7.5 * Math.min(delta, 0.05));
+    camera.position.lerp(animRef.current.goalPos, step);
+    if (controls) {
+      controls.target.lerp(animRef.current.goalTarget, step);
+      controls.update();
+    }
+    if (camera.position.distanceTo(animRef.current.goalPos) < 0.08) {
+      camera.position.copy(animRef.current.goalPos);
+      if (controls) {
+        controls.target.copy(animRef.current.goalTarget);
+        controls.update();
+      }
+      animRef.current.active = false;
+    }
+  });
+
+  return null;
+}
+
 /**
  * Measured Rooftop Geometry & Extrusion Layer
  */
@@ -286,15 +433,15 @@ function MeasuredRooftopLayer({ localVertices, obstaclesLocal, buildingHeight = 
 
   return (
     <group rotation={[-Math.PI / 2, 0, 0]} position={[0, elevation, 0]}>
-      {/* Extruded building structure */}
+      {/* Extruded architectural building structure */}
       <mesh receiveShadow castShadow>
         <extrudeGeometry args={[shape, extrudeSettings]} />
         <meshStandardMaterial
-          color="#334155"
-          transparent
-          opacity={0.65}
-          roughness={0.4}
-          metalness={0.1}
+          color={solidMode ? '#cbd5e1' : '#1e293b'}
+          transparent={!solidMode}
+          opacity={solidMode ? 0.94 : 0.86}
+          roughness={solidMode ? 0.55 : 0.48}
+          metalness={solidMode ? 0.08 : 0.22}
           side={THREE.DoubleSide}
         />
       </mesh>
@@ -305,12 +452,12 @@ function MeasuredRooftopLayer({ localVertices, obstaclesLocal, buildingHeight = 
           attach="geometry"
           onUpdate={(geo) => {
             const points = [...localVertices, localVertices[0]].map(
-              (p) => new THREE.Vector3(p.x, -p.z, buildingHeight + 0.02)
+              (p) => new THREE.Vector3(p.x, -p.z, buildingHeight + 0.03)
             );
             geo.setFromPoints(points);
           }}
         />
-        <lineBasicMaterial color="#38BDF8" linewidth={3} />
+        <lineBasicMaterial color={solidMode ? '#F5A623' : '#38BDF8'} linewidth={3} />
       </lineLoop>
 
       {/* Obstacle boundaries */}
@@ -321,12 +468,12 @@ function MeasuredRooftopLayer({ localVertices, obstaclesLocal, buildingHeight = 
               attach="geometry"
               onUpdate={(geo) => {
                 const points = [...obs, obs[0]].map(
-                  (p) => new THREE.Vector3(p.x, -p.z, buildingHeight + 0.03)
+                  (p) => new THREE.Vector3(p.x, -p.z, buildingHeight + 0.04)
                 );
                 geo.setFromPoints(points);
               }}
             />
-            <lineBasicMaterial color="#EF4444" linewidth={3} />
+            <lineBasicMaterial color="#F59E0B" linewidth={3} />
           </lineLoop>
         </group>
       ))}
@@ -351,6 +498,7 @@ function SolarPanelsLayer({
   sampleHeight = null,
   highlightObstacles = false,
   modelRoofHeight = 6.0,
+  sceneVisualScale = 1,
 }) {
   const panelPlacements = useMemo(() => {
     // 1. If custom panels calculated by the AI Optimizer are provided, render exact coordinates and yaw angle
@@ -451,9 +599,20 @@ function SolarPanelsLayer({
     const panelWidth = 2.0;
     const panelHeight = 1.0;
     const gap = 0.25;
+    const MAX_PROCEDURAL_3D_PANELS = 420;
 
-    for (let u = minU + 0.8; u + panelWidth <= maxU - 0.8; u += panelWidth + gap) {
-      for (let v = minV + 0.8; v + panelHeight <= maxV - 0.8; v += panelHeight + gap) {
+    // Safeguard step multiplier on huge multi-kilometer roofs so WebGL never hangs
+    const spanU = Math.max(0, maxU - minU - 1.6);
+    const spanV = Math.max(0, maxV - minV - 1.6);
+    const rawCells = (spanU / (panelWidth + gap)) * (spanV / (panelHeight + gap));
+    const strideMult = rawCells > MAX_PROCEDURAL_3D_PANELS
+      ? Math.sqrt(rawCells / MAX_PROCEDURAL_3D_PANELS)
+      : 1;
+    const stepU = (panelWidth + gap) * strideMult;
+    const stepV = (panelHeight + gap) * strideMult;
+
+    for (let u = minU + 0.8; u + panelWidth <= maxU - 0.8 && panels.length < MAX_PROCEDURAL_3D_PANELS; u += stepU) {
+      for (let v = minV + 0.8; v + panelHeight <= maxV - 0.8 && panels.length < MAX_PROCEDURAL_3D_PANELS; v += stepV) {
         const cu = u + panelWidth / 2;
         const cv = v + panelHeight / 2;
         const cx = cu * cosA + cv * sinA;
@@ -496,6 +655,39 @@ function SolarPanelsLayer({
     return panels;
   }, [localVertices, obstaclesLocal, customPanels, centerLat, centerLng, roofBearingDeg]);
 
+  // Cap rendered Three.js meshes cleanly and normalize visual module scale only for huge (>180m) mega-polygons
+  const { visiblePanels, visualBlockScale, visualHeightScale, heightLift } = useMemo(() => {
+    const MAX_RENDER = 420;
+    let sampled = panelPlacements;
+    if (panelPlacements.length > MAX_RENDER) {
+      const step = panelPlacements.length / MAX_RENDER;
+      sampled = [];
+      for (let i = 0; i < MAX_RENDER; i++) {
+        sampled.push(panelPlacements[Math.floor(i * step)]);
+      }
+    }
+
+    if (sceneVisualScale >= 1) {
+      return {
+        visiblePanels: sampled,
+        visualBlockScale: 1,
+        visualHeightScale: 1,
+        heightLift: 0.16,
+      };
+    }
+
+    const boost = Math.min(260, Math.max(1, 1.45 / sceneVisualScale));
+    const hScale = Math.min(boost, 0.35 / sceneVisualScale);
+    return {
+      visiblePanels: sampled,
+      visualBlockScale: boost,
+      visualHeightScale: hScale,
+      heightLift: 0.24 / sceneVisualScale,
+    };
+  }, [panelPlacements, sceneVisualScale]);
+
+  const pvCellTexture = useMemo(() => getPvCellTexture(), []);
+
   return (
     <group
       position={[0, elevation, 0]}
@@ -512,45 +704,61 @@ function SolarPanelsLayer({
                 onUpdate={(geo) => {
                   const pts = [...obs, obs[0]].map((p) => {
                     const h = sampleHeight ? sampleHeight(p.x, p.z) : (modelRoofHeight || buildingHeight);
-                    return new THREE.Vector3(p.x, h + 0.16, p.z);
+                    return new THREE.Vector3(p.x, h + heightLift, p.z);
                   });
                   geo.setFromPoints(pts);
                 }}
               />
-              <lineBasicMaterial color="#F59E0B" linewidth={3} />
+              <lineBasicMaterial color="#F5A623" linewidth={3} />
             </lineLoop>
           </group>
         );
       })}
 
-      {panelPlacements.map((panel, idx) => {
+      {visiblePanels.map((panel, idx) => {
         const rawH = sampleHeight ? sampleHeight(panel.cx, panel.cz) : (modelRoofHeight || buildingHeight);
         // Ensure panel is placed cleanly on top of the rooftop surface without sinking into the structure
-        const panelHeightAboveGround = Math.max(rawH, (modelRoofHeight || buildingHeight) * 0.4) + 0.15;
+        const panelHeightAboveGround = Math.max(rawH, (modelRoofHeight || buildingHeight) * 0.4) + heightLift;
+        const dx = panel.dimX * visualBlockScale;
+        const dz = panel.dimZ * visualBlockScale;
+        const dh = visualHeightScale;
         return (
           <group
             key={panel.id || idx}
             position={[panel.cx, panelHeightAboveGround, panel.cz]}
             rotation={[0, -panel.angle, 0]}
           >
-            {/* Silicon Photovoltaic Cell Surface */}
-            <mesh castShadow receiveShadow position={[0, 0.04, 0]}>
-              <boxGeometry args={[panel.dimX * 0.96, 0.08, panel.dimZ * 0.96]} />
-              <meshStandardMaterial
-                color="#2563eb"
-                roughness={0.15}
-                metalness={0.7}
-                emissive="#1e3a8a"
-                emissiveIntensity={0.25}
+            {/* Monocrystalline Silicon Photovoltaic Glass Surface */}
+            <mesh castShadow receiveShadow position={[0, 0.048 * dh, 0]}>
+              <boxGeometry args={[dx * 0.94, 0.036 * dh, dz * 0.94]} />
+              <meshPhysicalMaterial
+                map={pvCellTexture}
+                color="#1e40af"
+                roughness={0.14}
+                metalness={0.32}
+                clearcoat={0.92}
+                clearcoatRoughness={0.08}
+                reflectivity={0.9}
+                emissive="#091a3e"
+                emissiveIntensity={0.22}
               />
             </mesh>
-            {/* Anodized Aluminum Panel Frame */}
-            <mesh position={[0, 0.02, 0]}>
-              <boxGeometry args={[panel.dimX, 0.04, panel.dimZ]} />
+            {/* Brushed Anodized Aluminum Panel Frame */}
+            <mesh castShadow receiveShadow position={[0, 0.028 * dh, 0]}>
+              <boxGeometry args={[dx, 0.044 * dh, dz]} />
               <meshStandardMaterial
-                color="#475569"
-                roughness={0.5}
-                metalness={0.6}
+                color="#cbd5e1"
+                roughness={0.32}
+                metalness={0.82}
+              />
+            </mesh>
+            {/* Dark Structural Mounting Rail / Ballast Standoff */}
+            <mesh position={[0, -0.015 * dh, 0]}>
+              <boxGeometry args={[dx * 0.78, 0.05 * dh, dz * 0.48]} />
+              <meshStandardMaterial
+                color="#0f172a"
+                roughness={0.68}
+                metalness={0.38}
               />
             </mesh>
           </group>
@@ -659,20 +867,47 @@ export default function Model3DCanvas({
   const [solidColor, setSolidColor] = useState('#cbd5e1'); // '#cbd5e1' (CAD Slate), '#f8fafc' (Pure White), '#94a3b8' (Stone Clay)
   const [wireframe, setWireframe] = useState(false);
 
-  // Alignment Controls
+  // Alignment & Interactive Viewer Controls
   const [rotationDeg, setRotationDeg] = useState(0);
   const [scaleFactor, setScaleFactor] = useState(1.0);
   const [elevation, setElevation] = useState(0.0);
+  const [sunAzimuthDeg, setSunAzimuthDeg] = useState(42);
+  const [cameraPreset, setCameraPreset] = useState('iso');
+  const [presetTrigger, setPresetTrigger] = useState(0);
+  const [autoRotate, setAutoRotate] = useState(false);
+  const [isHudOpen, setIsHudOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 640 : true
+  );
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const controlsRef = useRef(null);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e) => setPrefersReducedMotion(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    const rafId = requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && isFullscreen) {
         setIsFullscreen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isFullscreen]);
 
   const raycaster = useMemo(() => new THREE.Raycaster(), []);
@@ -776,14 +1011,21 @@ export default function Model3DCanvas({
     }
   }, [minRotatedRect, polygonCoordinates]);
 
-  // Panel Compatibility Metrics (Computed from customPanels or rooftop area)
+  // Panel Compatibility Metrics (Computed from customPanels or net obstacle-free rooftop area)
   const compatibilityMetrics = useMemo(() => {
-    const areaM2 = effectiveMinRotatedRect?.areaM2 || 120;
+    const netMetrics =
+      polygonCoordinates && polygonCoordinates.length >= 3
+        ? calculatePolygonMetrics(polygonCoordinates, obstacles)
+        : null;
+    const areaM2 =
+      netMetrics && netMetrics.netAreaM2 > 0
+        ? netMetrics.netAreaM2
+        : effectiveMinRotatedRect?.areaM2 || 120;
     const rawPanels = customPanels && customPanels.length > 0
       ? customPanels.length
-      : Math.max(8, Math.floor(((areaM2) * 0.72) / 2.3) - ((obstacles?.length || 0) * 3));
+      : Math.max(8, Math.floor(((areaM2) * 0.72) / 2.3));
     const powerKw = Number(((rawPanels * 550) / 1000).toFixed(1));
-    const util = Math.min(88, Math.round(((rawPanels * 2.2) / areaM2) * 100)) || 74;
+    const util = Math.min(92, Math.round(((rawPanels * 2.2) / areaM2) * 100)) || 74;
 
     return {
       panelCount: rawPanels,
@@ -792,7 +1034,7 @@ export default function Model3DCanvas({
       utilizationPercent: util,
       status: '100% Fit Verified',
     };
-  }, [customPanels, effectiveMinRotatedRect?.areaM2, obstacles]);
+  }, [customPanels, polygonCoordinates, effectiveMinRotatedRect?.areaM2, obstacles]);
 
   // Target footprint dimension for scaling 3D model to measured real-world rooftop
   const targetFootprintDim = useMemo(() => {
@@ -1063,23 +1305,66 @@ export default function Model3DCanvas({
     );
   }, [obstacles, centerLat, centerLng]);
 
+  // Normalize scene display scale only for giant (>180m) polygons so camera/shadows/panels stay razor-sharp
+  const sceneVisualScale = useMemo(
+    () => (targetFootprintDim > 180 ? 120 / targetFootprintDim : 1),
+    [targetFootprintDim]
+  );
+
+  const displayFootprintDim = useMemo(
+    () => targetFootprintDim * sceneVisualScale,
+    [targetFootprintDim, sceneVisualScale]
+  );
+
+  const fallbackBuildingHeight = useMemo(
+    () => (sceneVisualScale < 1 ? Math.max(buildingHeight, 6 / sceneVisualScale) : buildingHeight),
+    [buildingHeight, sceneVisualScale]
+  );
+
+  const sunPosition = useMemo(() => {
+    const rad = (sunAzimuthDeg * Math.PI) / 180;
+    const horizDist = Math.max(32, displayFootprintDim * 1.15);
+    const elevHeight = Math.max(28, displayFootprintDim * 0.92);
+    return [
+      Math.cos(rad) * horizDist,
+      elevHeight,
+      Math.sin(rad) * horizDist,
+    ];
+  }, [sunAzimuthDeg, displayFootprintDim]);
+
+  const shadowExtent = useMemo(
+    () => Math.max(30, displayFootprintDim * 0.95),
+    [displayFootprintDim]
+  );
+
+  const handleSelectCameraPreset = useCallback((nextPreset) => {
+    setCameraPreset(nextPreset);
+    setPresetTrigger((t) => t + 1);
+  }, []);
+
+  const handleResetView = useCallback(() => {
+    setCameraPreset('iso');
+    setPresetTrigger((t) => t + 1);
+    setAutoRotate(false);
+  }, []);
+
   return (
     <div
       className={
         isFullscreen
-          ? 'fixed inset-2 md:inset-4 z-50 flex flex-col bg-slate-950 rounded-2xl border-2 border-indigo-500/80 shadow-2xl overflow-hidden backdrop-blur-xl'
-          : `flex flex-col bg-slate-950 rounded-2xl border border-slate-800 overflow-hidden shadow-xl ${className}`
+          ? 'fixed inset-0 z-[999] flex flex-col bg-[#0B1424] overflow-hidden'
+          : `flex flex-col bg-[#0B1424] rounded-2xl border border-slate-800/90 overflow-hidden shadow-xl ${className}`
       }
     >
-      {/* ─── MANDATORY AI DISCLAIMER BANNER & SOLID MODE / FULLSCREEN CONTROLS ─── */}
-      <div className="bg-blue-950/80 border-b border-blue-800/80 px-3.5 py-2 flex items-center justify-between gap-2 text-2xs text-blue-200">
-        <div className="flex items-start gap-2">
-          <Info size={14} className="text-blue-400 shrink-0 mt-0.5" />
-          <span className="leading-snug">
-            <strong>AI-generated visual model.</strong> Panel counts and layout placement come strictly from measured roof geometry.
+      {/* ─── MANDATORY AI DISCLAIMER BANNER & QUICK VIEWPORT CONTROLS ─── */}
+      <div className="bg-[#101E32] border-b border-slate-800/90 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-200">
+        <div className="flex items-start gap-2 min-w-0">
+          <Info size={14} className="text-[#F5A623] shrink-0 mt-0.5" />
+          <span className="leading-snug text-slate-300">
+            <strong className="text-white">AI-generated visual model.</strong> Panel counts and layout placement come strictly from measured roof geometry.
           </span>
         </div>
-        <div className="flex items-center gap-2 shrink-0 ml-2">
+        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto sm:justify-end">
           {/* Check Panel Compatibility Button */}
           <button
             type="button"
@@ -1090,10 +1375,10 @@ export default function Model3DCanvas({
                 return next;
               });
             }}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg border text-2xs font-bold transition cursor-pointer shadow-sm ${
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer shadow-sm ${
               (panelCompatibilityMode || showPanelLayout)
-                ? 'bg-emerald-600 text-white border-emerald-400 ring-2 ring-emerald-400/50 shadow-emerald-900/50'
-                : 'bg-slate-900/90 hover:bg-slate-800 text-emerald-400 border-emerald-500/40 hover:border-emerald-400'
+                ? 'bg-[#10B981] text-white border-emerald-300/70 ring-2 ring-emerald-400/35 shadow-emerald-950/60'
+                : 'bg-[#0B1424] hover:bg-slate-800/90 text-emerald-400 border-emerald-500/40 hover:border-emerald-400'
             }`}
             title={
               (panelCompatibilityMode || showPanelLayout)
@@ -1112,156 +1397,217 @@ export default function Model3DCanvas({
           <button
             type="button"
             onClick={() => setSolidMode(!solidMode)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded border text-2xs font-semibold transition cursor-pointer ${
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer ${
               solidMode
-                ? 'bg-indigo-600 text-white border-indigo-400/80 shadow-sm ring-1 ring-indigo-400'
-                : 'bg-slate-900/80 hover:bg-slate-800 text-slate-300 border-slate-700/80'
+                ? 'bg-[#F5A623] text-[#0B1424] border-amber-300 shadow-sm'
+                : 'bg-[#0B1424] hover:bg-slate-800 text-slate-300 border-slate-700/80'
             }`}
             title={solidMode ? 'Switch to textured satellite mode' : 'Switch to Solid CAD Mode for clearer, high-contrast rooftop geometry'}
           >
-            <Box size={13} className={solidMode ? 'text-indigo-200' : 'text-slate-400'} />
+            <Box size={13} className={solidMode ? 'text-[#0B1424]' : 'text-slate-400'} />
             <span>{solidMode ? 'Solid Mode (On)' : 'Solid Mode'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setIsFullscreen(!isFullscreen)}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-indigo-600/60 hover:bg-indigo-600 border border-indigo-400/50 text-white font-semibold transition cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0B1424] hover:bg-slate-800 border border-slate-700/80 hover:border-[#F5A623]/60 text-white font-semibold transition cursor-pointer"
             title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Expand to Fullscreen View'}
           >
-            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            {isFullscreen ? <Minimize2 size={13} className="text-[#F5A623]" /> : <Maximize2 size={13} className="text-[#F5A623]" />}
             <span>{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
           </button>
         </div>
       </div>
 
       {/* ─── 3D VIEWPORT CANVAS ─── */}
-      <div className={`relative w-full ${isFullscreen ? 'flex-1 min-h-[450px]' : canvasHeight} bg-gradient-to-b from-slate-900 to-slate-950`}>
+      <div className={`relative w-full ${isFullscreen ? 'flex-1 min-h-[450px]' : canvasHeight} bg-gradient-to-b from-[#101E32] to-[#0B1424]`}>
         <CanvasErrorBoundary>
           <Canvas
             camera={{
-              position: [0, Math.max(18, targetFootprintDim * 0.75), Math.max(25, targetFootprintDim * 1.05)],
-              fov: 44,
+              position: [
+                Math.max(16, displayFootprintDim * 0.65),
+                Math.max(16, displayFootprintDim * 0.72),
+                Math.max(24, displayFootprintDim * 0.98),
+              ],
+              fov: 42,
+              near: 0.5,
+              far: 4500,
             }}
-            shadows
+            shadows="soft"
+            dpr={[1, 1.5]}
             className="w-full h-full"
           >
-            <ambientLight intensity={solidMode ? 0.95 : 0.9} />
+            <color attach="background" args={['#0B1424']} />
+            <fog
+              attach="fog"
+              args={[
+                '#0B1424',
+                Math.max(140, displayFootprintDim * 3.5),
+                Math.max(320, displayFootprintDim * 7.2),
+              ]}
+            />
+
+            <ambientLight intensity={solidMode ? 0.55 : 0.48} />
+            <hemisphereLight
+              args={['#bae6fd', '#0b1424', solidMode ? 0.85 : 0.68]}
+            />
             <directionalLight
-              position={[25, 40, 25]}
-              intensity={solidMode ? 1.4 : 1.5}
+              position={sunPosition}
+              color="#fff3d6"
+              intensity={solidMode ? 1.55 : 1.9}
               castShadow
-              shadow-mapSize-width={1024}
-              shadow-mapSize-height={1024}
+              shadow-mapSize-width={2048}
+              shadow-mapSize-height={2048}
+              shadow-bias={-0.0004}
+              shadow-camera-near={1}
+              shadow-camera-far={Math.max(220, displayFootprintDim * 4.5)}
+              shadow-camera-left={-shadowExtent}
+              shadow-camera-right={shadowExtent}
+              shadow-camera-top={shadowExtent}
+              shadow-camera-bottom={-shadowExtent}
             />
-            {/* Soft fill light to illuminate opposite roof pitch facets */}
+            {/* Cool atmospheric fill light to clarify opposite roof pitch facets */}
             <directionalLight
-              position={[-25, 25, -25]}
-              intensity={solidMode ? 0.6 : 0.3}
+              position={[-sunPosition[0] * 0.75, Math.max(18, sunPosition[1] * 0.55), -sunPosition[2] * 0.75]}
+              color="#93c5fd"
+              intensity={solidMode ? 0.62 : 0.42}
             />
+
+            {/* Subtle Sun Direction Orb Cue */}
+            <mesh position={[sunPosition[0] * 1.15, sunPosition[1] * 1.08, sunPosition[2] * 1.15]}>
+              <sphereGeometry args={[1.4, 16, 16]} />
+              <meshBasicMaterial color="#FFC857" />
+            </mesh>
+
+            {/* Ground Shadow Receiver Disk + Architectural CAD Grid */}
+            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.03, 0]} receiveShadow>
+              <circleGeometry args={[Math.max(90, Math.round(displayFootprintDim * 2.2)), 64]} />
+              <meshStandardMaterial color="#09111f" roughness={0.94} metalness={0.06} />
+            </mesh>
             <gridHelper
-              args={[Math.max(100, Math.round(targetFootprintDim * 2.5)), 50, '#334155', '#1e293b']}
+              args={[Math.max(110, Math.round(displayFootprintDim * 2.6)), 48, '#233554', '#132038']}
               position={[0, -0.01, 0]}
             />
 
             <OrbitControls
+              ref={controlsRef}
               makeDefault
               enableDamping
-              dampingFactor={0.05}
-              target={[0, Math.max(2, (modelRoofHeight || 6) * 0.35), 0]}
+              dampingFactor={0.07}
+              rotateSpeed={0.75}
+              zoomSpeed={0.9}
+              panSpeed={0.85}
+              minDistance={5}
+              maxDistance={Math.max(220, displayFootprintDim * 4)}
+              maxPolarAngle={Math.PI / 2 - 0.03}
+              autoRotate={autoRotate && !prefersReducedMotion}
+              autoRotateSpeed={0.85}
+              target={[0, Math.max(2, ((modelGlbUrl ? modelRoofHeight : 6) || 6) * 0.35), 0]}
+            />
+            <CameraRig
+              controlsRef={controlsRef}
+              preset={cameraPreset}
+              trigger={presetTrigger}
+              footprintDim={displayFootprintDim}
+              targetHeight={modelGlbUrl ? (modelRoofHeight || buildingHeight) : 6}
+              sunPosition={sunPosition}
             />
 
-            {/* Layer 1: AI Generated Model (Protected with SceneErrorBoundary) */}
-            {showAiModel && modelGlbUrl && (
-              <SceneErrorBoundary>
-                <Suspense fallback={null}>
-                  <GlbMeshModel
-                    url={modelGlbUrl}
-                    scale={scaleFactor}
-                    rotationDeg={rotationDeg}
-                    elevation={elevation}
-                    solidMode={solidMode}
-                    showEdges={showEdges}
-                    solidColor={solidColor}
-                    wireframe={wireframe}
-                    onModelReady={handleModelReady}
-                    targetFootprintDim={targetFootprintDim}
-                  />
-                </Suspense>
-              </SceneErrorBoundary>
-            )}
+            <group scale={[sceneVisualScale, sceneVisualScale, sceneVisualScale]}>
+              {/* Layer 1: AI Generated Model (Protected with SceneErrorBoundary) */}
+              {showAiModel && modelGlbUrl && (
+                <SceneErrorBoundary>
+                  <Suspense fallback={null}>
+                    <GlbMeshModel
+                      url={modelGlbUrl}
+                      scale={scaleFactor}
+                      rotationDeg={rotationDeg}
+                      elevation={elevation}
+                      solidMode={solidMode}
+                      showEdges={showEdges}
+                      solidColor={solidColor}
+                      wireframe={wireframe}
+                      onModelReady={handleModelReady}
+                      targetFootprintDim={targetFootprintDim}
+                    />
+                  </Suspense>
+                </SceneErrorBoundary>
+              )}
 
-            {/* Solar Panels Layer (Planted directly on 3D Rooftop Mesh when Compatibility or Panel Layout is ON) */}
-            {(panelCompatibilityMode || showPanelLayout) && (
-              <SolarPanelsLayer
-                localVertices={localVertices}
-                obstaclesLocal={obstaclesLocal}
-                buildingHeight={buildingHeight}
-                elevation={elevation}
-                rotationDeg={rotationDeg}
-                customPanels={customPanels}
-                centerLat={centerLat}
-                centerLng={centerLng}
-                roofBearingDeg={effectiveMinRotatedRect?.bearingDeg || 0}
-                sampleHeight={sampleRoofHeight}
-                highlightObstacles={true}
-                modelRoofHeight={modelRoofHeight}
-              />
-            )}
+              {/* Solar Panels Layer (Planted directly on 3D Rooftop Mesh when Compatibility or Panel Layout is ON) */}
+              {(panelCompatibilityMode || showPanelLayout) && (
+                <SolarPanelsLayer
+                  localVertices={localVertices}
+                  obstaclesLocal={obstaclesLocal}
+                  buildingHeight={fallbackBuildingHeight}
+                  elevation={elevation}
+                  rotationDeg={rotationDeg}
+                  customPanels={customPanels}
+                  centerLat={centerLat}
+                  centerLng={centerLng}
+                  roofBearingDeg={effectiveMinRotatedRect?.bearingDeg || 0}
+                  sampleHeight={modelGlbUrl ? sampleRoofHeight : () => fallbackBuildingHeight}
+                  highlightObstacles={true}
+                  modelRoofHeight={modelGlbUrl ? modelRoofHeight : fallbackBuildingHeight}
+                  sceneVisualScale={sceneVisualScale}
+                />
+              )}
 
-            {/* Fallback Parametric Rooftop Layer (Only when no 3D AI Model is active) */}
-            {showMeasuredBoundary && !modelGlbUrl && (
-              <MeasuredRooftopLayer
-                localVertices={localVertices}
-                obstaclesLocal={obstaclesLocal}
-                buildingHeight={buildingHeight}
-                elevation={elevation}
-                solidMode={solidMode}
-              />
-            )}
+              {/* Fallback Parametric Rooftop Layer (Always shown when no GLB mesh is active so viewport never renders empty) */}
+              {!modelGlbUrl && (showMeasuredBoundary || showAiModel) && (
+                <MeasuredRooftopLayer
+                  localVertices={localVertices}
+                  obstaclesLocal={obstaclesLocal}
+                  buildingHeight={fallbackBuildingHeight}
+                  elevation={elevation}
+                  solidMode={solidMode}
+                />
+              )}
 
-            {/* Projected Roof Perimeter Outline (CAD) on 3D Model */}
-            {showMeasuredBoundary && modelGlbUrl && (
-              <group
-                position={[0, elevation, 0]}
-                rotation={[0, (rotationDeg * Math.PI) / 180, 0]}
-              >
-                <lineLoop>
-                  <bufferGeometry
-                    attach="geometry"
-                    onUpdate={(geo) => {
-                      const points = [...localVertices, localVertices[0]].map(
-                        (p) => new THREE.Vector3(p.x, (modelRoofHeight || buildingHeight) + 0.18, p.z)
-                      );
-                      geo.setFromPoints(points);
-                    }}
-                  />
-                  <lineBasicMaterial color="#38BDF8" linewidth={3} />
-                </lineLoop>
-              </group>
-            )}
+              {/* Projected Roof Perimeter Outline (CAD) on 3D Model */}
+              {showMeasuredBoundary && modelGlbUrl && (
+                <group
+                  position={[0, elevation, 0]}
+                  rotation={[0, (rotationDeg * Math.PI) / 180, 0]}
+                >
+                  <lineLoop>
+                    <bufferGeometry
+                      attach="geometry"
+                      onUpdate={(geo) => {
+                        const points = [...localVertices, localVertices[0]].map(
+                          (p) => new THREE.Vector3(p.x, (modelRoofHeight || buildingHeight) + 0.18, p.z)
+                        );
+                        geo.setFromPoints(points);
+                      }}
+                    />
+                    <lineBasicMaterial color="#F5A623" linewidth={3} />
+                  </lineLoop>
+                </group>
+              )}
+            </group>
           </Canvas>
         </CanvasErrorBoundary>
 
-        {/* Active Geometry Source Badge (Master Prompt Phase 7 Requirement 5) */}
-        <div className="absolute top-3 left-3 z-10 flex flex-col gap-1.5 pointer-events-auto max-w-md">
-          <div className={`flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg border backdrop-blur-md shadow-xl text-xs font-semibold ${activeGeometrySource.badgeClass}`}>
+        {/* Active Geometry Source Badge */}
+        <div className="absolute top-3 left-3 z-10 flex flex-col gap-1.5 pointer-events-auto max-w-[calc(100%-7.5rem)] sm:max-w-md">
+          <div className={`flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl border backdrop-blur-md shadow-xl text-xs font-semibold ${activeGeometrySource.badgeClass}`}>
             <span className={`w-2 h-2 rounded-full ${activeGeometrySource.dotClass}`} />
-            <span>Source: <strong>{activeGeometrySource.name}</strong></span>
+            <span>Source: <strong className="font-semibold">{activeGeometrySource.name}</strong></span>
             {availableJobs.length > 1 ? (
               <div className="flex items-center gap-1 bg-black/40 px-1.5 py-0.5 rounded">
-                <span className="text-3xs text-slate-400 font-mono">Model:</span>
+                <span className="text-[10px] text-slate-400 font-mono">Model:</span>
                 <select
                   value={activeJob?.id || ''}
                   onChange={(e) => {
                     const chosen = availableJobs.find((j) => j.id === Number(e.target.value));
                     if (chosen) handleSwitchJob(chosen);
                   }}
-                  className="bg-transparent text-emerald-300 font-mono text-2xs cursor-pointer focus:outline-none"
+                  className="bg-transparent text-emerald-300 font-mono text-[11px] cursor-pointer focus:outline-none"
                   title="Switch between your saved 3D models (0 credits)"
                 >
                   {availableJobs.map((j) => (
-                    <option key={j.id} value={j.id} className="bg-slate-900 text-white">
+                    <option key={j.id} value={j.id} className="bg-[#0B1424] text-white">
                       Job #{j.id} {j.id === 16 ? '(Building Rooftop)' : (j.id === 17 ? '(Warrior / Figure)' : '')}
                     </option>
                   ))}
@@ -1269,18 +1615,18 @@ export default function Model3DCanvas({
               </div>
             ) : (
               activeGeometrySource.jobId && (
-                <span className="opacity-90 text-2xs bg-black/40 px-1.5 py-0.5 rounded font-mono">
+                <span className="opacity-90 text-[11px] bg-black/40 px-1.5 py-0.5 rounded font-mono">
                   Job #{activeGeometrySource.jobId}
                 </span>
               )
             )}
             {activeGeometrySource.credits > 0 && (
-              <span className="opacity-90 text-2xs bg-black/40 px-1.5 py-0.5 rounded font-mono">
+              <span className="opacity-90 text-[11px] bg-black/40 px-1.5 py-0.5 rounded font-mono">
                 {activeGeometrySource.credits} cr
               </span>
             )}
             {activeGeometrySource.metaText && (
-              <span className="opacity-90 text-2xs bg-black/40 px-1.5 py-0.5 rounded font-mono">
+              <span className="opacity-90 text-[11px] bg-black/40 px-1.5 py-0.5 rounded font-mono">
                 {activeGeometrySource.metaText}
               </span>
             )}
@@ -1288,7 +1634,7 @@ export default function Model3DCanvas({
 
           {/* Quick 1-click Switch Notice when on character hallucination Job #17 */}
           {activeJob?.id === 17 && (
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-950/95 border border-amber-600/80 text-amber-200 text-2xs shadow-xl backdrop-blur-md">
+            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-950/95 border border-amber-600/80 text-amber-200 text-[11px] shadow-xl backdrop-blur-md">
               <span className="leading-tight">AI generated a character? Switch back to real rooftop:</span>
               <button
                 type="button"
@@ -1296,7 +1642,7 @@ export default function Model3DCanvas({
                   const job16 = availableJobs.find((j) => j.id === 16);
                   if (job16) handleSwitchJob(job16);
                 }}
-                className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer transition shrink-0 shadow-sm"
+                className="px-2 py-0.5 rounded bg-[#F5A623] hover:bg-[#FFC857] text-[#0B1424] font-bold cursor-pointer transition shrink-0 shadow-sm"
               >
                 Switch to Job #16 (Building)
               </button>
@@ -1304,21 +1650,21 @@ export default function Model3DCanvas({
           )}
 
           {dsmStatus === 'loading' && (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-950/80 border border-blue-800 text-blue-300 text-2xs backdrop-blur-md">
-              <Loader2 size={12} className="animate-spin text-blue-400" />
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#101E32]/90 border border-slate-700 text-slate-200 text-[11px] backdrop-blur-md">
+              <Loader2 size={12} className="animate-spin text-[#F5A623]" />
               <span>Checking Google Solar DSM coverage...</span>
             </div>
           )}
 
           {modelStatus === 'downloading' && (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-950/80 border border-blue-800 text-blue-300 text-2xs backdrop-blur-md">
-              <Loader2 size={12} className="animate-spin text-blue-400" />
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#101E32]/90 border border-slate-700 text-slate-200 text-[11px] backdrop-blur-md">
+              <Loader2 size={12} className="animate-spin text-[#F5A623]" />
               <span>Streaming GLB mesh from CDN...</span>
             </div>
           )}
 
           {modelStatus === 'error' && (
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-red-950/90 border border-red-800 text-red-200 text-2xs shadow-lg backdrop-blur-md max-w-sm">
+            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-red-950/90 border border-red-800 text-red-200 text-[11px] shadow-lg backdrop-blur-md max-w-sm">
               <AlertCircle size={14} className="text-red-400 shrink-0" />
               <span className="truncate">{modelError}</span>
               <button
@@ -1334,48 +1680,48 @@ export default function Model3DCanvas({
 
         {/* Loading Progress Overlay */}
         {job && job.status === 'IN_PROGRESS' && (
-          <div className="absolute inset-0 bg-slate-950/70 backdrop-blur-sm flex flex-col items-center justify-center p-4">
-            <Loader2 size={32} className="animate-spin text-blue-500 mb-2" />
+          <div className="absolute inset-0 bg-[#0B1424]/80 backdrop-blur-sm flex flex-col items-center justify-center p-4 z-20">
+            <Loader2 size={32} className="animate-spin text-[#F5A623] mb-2" />
             <span className="text-xs font-semibold text-white">Generating 3D Mesh with Meshy 7.1...</span>
             <div className="w-48 bg-slate-800 rounded-full h-2 mt-3 overflow-hidden border border-slate-700">
               <div
-                className="bg-blue-500 h-full rounded-full transition-all duration-300"
+                className="bg-gradient-to-r from-[#F5A623] to-[#FFC857] h-full rounded-full transition-all duration-300"
                 style={{ width: `${job.progress || 10}%` }}
               />
             </div>
-            <span className="text-2xs text-slate-400 mt-1">{job.progress || 10}% complete</span>
+            <span className="text-[11px] text-slate-400 mt-1">{job.progress || 10}% complete</span>
           </div>
         )}
 
         {/* Floating Panel Placement Compatibility Card */}
         {panelCompatibilityMode && (
-          <div className="absolute bottom-4 left-4 z-20 bg-slate-900/95 backdrop-blur-md border border-emerald-500/60 rounded-xl p-3.5 shadow-2xl max-w-sm text-xs space-y-2 pointer-events-auto">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+          <div className="absolute bottom-14 left-3 z-20 bg-[#0B1424]/95 backdrop-blur-md border border-emerald-500/60 rounded-xl p-3.5 shadow-2xl max-w-xs sm:max-w-sm text-xs space-y-2 pointer-events-auto">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
               <div className="flex items-center gap-1.5 text-emerald-400 font-bold">
                 <ShieldCheck size={16} />
                 <span>Rooftop Fit Compatibility</span>
               </div>
-              <span className="text-2xs font-mono bg-emerald-950 text-emerald-300 border border-emerald-800 px-1.5 py-0.5 rounded font-bold">
+              <span className="text-[10px] font-mono bg-emerald-950 text-emerald-300 border border-emerald-800 px-1.5 py-0.5 rounded font-bold">
                 {compatibilityMetrics.status}
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 text-2xs">
-              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800/80">
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              <div className="bg-[#101E32] p-2 rounded-lg border border-slate-800/80">
                 <span className="text-slate-400 block font-medium">Panels Fitted</span>
                 <span className="font-extrabold text-sm text-white">{compatibilityMetrics.panelCount} Modules</span>
               </div>
-              <div className="bg-slate-950 p-2 rounded-lg border border-slate-800/80">
+              <div className="bg-[#101E32] p-2 rounded-lg border border-slate-800/80">
                 <span className="text-slate-400 block font-medium">System Size</span>
-                <span className="font-extrabold text-sm text-emerald-400">{compatibilityMetrics.systemCapacityKw} kW</span>
+                <span className="font-extrabold text-sm text-[#10B981]">{compatibilityMetrics.systemCapacityKw} kW</span>
               </div>
             </div>
 
-            <div className="space-y-1 text-2xs text-slate-300 pt-1 border-t border-slate-800/60">
-              <div className="flex justify-between items-center">
+            <div className="space-y-1 text-[11px] text-slate-300 pt-1 border-t border-slate-800/60">
+              <div className="flex justify-between items-center gap-2">
                 <span className="text-slate-400">Obstacle Clearance:</span>
-                <span className="font-bold text-white flex items-center gap-1">
-                  <CheckCircle2 size={11} className="text-emerald-400" />
+                <span className="font-bold text-white flex items-center gap-1 text-right">
+                  <CheckCircle2 size={11} className="text-emerald-400 shrink-0" />
                   {compatibilityMetrics.obstaclesAvoided > 0
                     ? `${compatibilityMetrics.obstaclesAvoided} Obstacles Cleared (0.5m buffer)`
                     : 'Clean Rooftop (No Obstacles)'}
@@ -1387,202 +1733,265 @@ export default function Model3DCanvas({
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-slate-400">Surface Placement:</span>
-                <span className="font-bold text-amber-400">Planted Flush to 3D Roof</span>
+                <span className="font-bold text-[#F5A623]">Planted Flush to 3D Roof</span>
               </div>
             </div>
           </div>
         )}
 
-        {/* Layer & Shading Controls Floating HUD */}
-        <div className="absolute top-3 right-3 flex flex-col gap-2 bg-slate-900/95 backdrop-blur-md border border-slate-800 p-2.5 rounded-xl text-2xs shadow-xl w-48">
-          {/* Panel Compatibility Quick Toggle in HUD */}
-          <div className="pb-2 border-b border-slate-800 flex flex-col gap-1.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-slate-400 font-semibold">Panel Fit Check</span>
-              <span
-                className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                  (panelCompatibilityMode || showPanelLayout)
-                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                    : 'text-slate-500'
-                }`}
-              >
-                {(panelCompatibilityMode || showPanelLayout) ? 'ON' : 'OFF'}
-              </span>
-            </div>
+        {/* Camera Presets & Auto-Orbit Pill */}
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 bg-[#0B1424]/90 backdrop-blur-md border border-slate-700/80 p-1 rounded-xl shadow-xl max-w-[95%] overflow-x-auto">
+          {[
+            { id: 'iso', label: 'Iso' },
+            { id: 'top', label: 'Top' },
+            { id: 'side', label: 'Side' },
+            { id: 'sun', label: 'Sun' },
+          ].map((view) => (
             <button
+              key={view.id}
               type="button"
-              onClick={() => {
-                setPanelCompatibilityMode((prev) => {
-                  const next = !prev;
-                  setShowPanelLayout(next);
-                  return next;
-                });
-              }}
-              className={`w-full py-1.5 px-2 rounded-lg text-2xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                (panelCompatibilityMode || showPanelLayout)
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700'
+              onClick={() => handleSelectCameraPreset(view.id)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer shrink-0 ${
+                cameraPreset === view.id
+                  ? 'bg-[#F5A623] text-[#0B1424] shadow-sm font-bold'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
               }`}
+              title={`Switch camera to ${view.label} viewpoint`}
             >
-              <Zap size={12} className={(panelCompatibilityMode || showPanelLayout) ? 'text-amber-300' : 'text-slate-400'} />
-              <span>{(panelCompatibilityMode || showPanelLayout) ? 'Hide Placements' : 'Verify & Plant Panels'}</span>
+              {view.label}
             </button>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-slate-400 font-semibold px-1">Layers</span>
-            <button
-              type="button"
-              onClick={() => setShowAiModel((p) => !p)}
-              className={`flex items-center gap-1.5 px-2 py-1 rounded transition cursor-pointer ${
-                showAiModel ? 'bg-blue-600/30 text-blue-300 font-semibold' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              {showAiModel ? <Eye size={12} /> : <EyeOff size={12} />}
-              <span>3D Rooftop Mesh</span>
-            </button>
+          ))}
+          <span className="w-px h-4 bg-slate-700/80 mx-0.5 shrink-0" />
+          <button
+            type="button"
+            onClick={() => setAutoRotate((prev) => !prev)}
+            disabled={prefersReducedMotion}
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+              autoRotate && !prefersReducedMotion
+                ? 'bg-[#10B981] text-white shadow-sm'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+            }`}
+            title={prefersReducedMotion ? 'Auto-orbit disabled by reduced motion setting' : 'Toggle smooth orbit turntable'}
+          >
+            <RotateCw size={12} className={autoRotate && !prefersReducedMotion ? 'animate-spin' : ''} style={{ animationDuration: '6s' }} />
+            <span>Orbit</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleResetView}
+            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800/80 transition cursor-pointer shrink-0"
+            title="Reset camera viewpoint"
+          >
+            <RefreshCcw size={12} />
+            <span className="hidden sm:inline">Reset</span>
+          </button>
+        </div>
 
-            <button
-              type="button"
-              onClick={() => setShowMeasuredBoundary((p) => !p)}
-              className={`flex items-center gap-1.5 px-2 py-1 rounded transition cursor-pointer ${
-                showMeasuredBoundary ? 'bg-blue-600/30 text-blue-300 font-semibold' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              {showMeasuredBoundary ? <Eye size={12} /> : <EyeOff size={12} />}
-              <span>Roof Perimeter (CAD)</span>
-            </button>
+        {/* Layer & Shading Controls Floating HUD (Collapsible for small screens) */}
+        <div className="absolute top-3 right-3 z-10 flex flex-col items-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => setIsHudOpen((o) => !o)}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#0B1424]/92 backdrop-blur-md border border-slate-700/80 text-[11px] font-semibold text-slate-200 hover:text-white hover:border-[#F5A623]/60 shadow-lg cursor-pointer transition"
+            title="Toggle 3D layer & shading inspector"
+          >
+            <SlidersHorizontal size={12} className="text-[#F5A623]" />
+            <span>3D Controls</span>
+            {isHudOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowPanelLayout((p) => {
-                  const next = !p;
-                  setPanelCompatibilityMode(next);
-                  return next;
-                });
-              }}
-              className={`flex items-center gap-1.5 px-2 py-1 rounded transition cursor-pointer ${
-                (showPanelLayout || panelCompatibilityMode) ? 'bg-blue-600/30 text-blue-300 font-semibold' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              {(showPanelLayout || panelCompatibilityMode) ? <Eye size={12} /> : <EyeOff size={12} />}
-              <span>Panel Layout</span>
-            </button>
-          </div>
-
-          {/* Shading Style: Textured vs Solid CAD */}
-          <div className="pt-2 border-t border-slate-800 flex flex-col gap-1.5">
-            <span className="text-slate-400 font-semibold px-1 flex items-center justify-between">
-              <span>Shading Mode</span>
-              {solidMode && <span className="text-[10px] text-indigo-400 font-bold">Clear Solid</span>}
-            </span>
-            <div className="grid grid-cols-2 gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-              <button
-                type="button"
-                onClick={() => setSolidMode(false)}
-                className={`flex items-center justify-center gap-1 py-1 rounded text-2xs font-semibold transition cursor-pointer ${
-                  !solidMode
-                    ? 'bg-blue-600 text-white shadow'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-                title="Render with realistic satellite texture map"
-              >
-                <Palette size={11} />
-                <span>Textured</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSolidMode(true)}
-                className={`flex items-center justify-center gap-1 py-1 rounded text-2xs font-semibold transition cursor-pointer ${
-                  solidMode
-                    ? 'bg-indigo-600 text-white shadow font-bold'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-                title="Solid CAD mode for high-contrast, crystal-clear rooftop geometry"
-              >
-                <Box size={11} />
-                <span>Solid CAD</span>
-              </button>
-            </div>
-
-            {solidMode && (
-              <div className="flex flex-col gap-1.5 pt-1.5 border-t border-slate-800/60 bg-slate-950/60 p-1.5 rounded-lg">
-                <label className="flex items-center justify-between text-slate-300 cursor-pointer">
-                  <span>Edge Lines</span>
-                  <input
-                    type="checkbox"
-                    checked={showEdges}
-                    onChange={(e) => setShowEdges(e.target.checked)}
-                    className="rounded text-indigo-600 focus:ring-indigo-500 h-3 w-3 cursor-pointer"
-                  />
-                </label>
-                <label className="flex items-center justify-between text-slate-300 cursor-pointer">
-                  <span>Wireframe</span>
-                  <input
-                    type="checkbox"
-                    checked={wireframe}
-                    onChange={(e) => setWireframe(e.target.checked)}
-                    className="rounded text-indigo-600 focus:ring-indigo-500 h-3 w-3 cursor-pointer"
-                  />
-                </label>
-                <div className="flex items-center justify-between pt-0.5">
-                  <span className="text-slate-400">Tone:</span>
-                  <div className="flex items-center gap-1.5">
-                    {[
-                      { label: 'Slate', color: '#cbd5e1' },
-                      { label: 'White', color: '#f8fafc' },
-                      { label: 'Clay', color: '#94a3b8' },
-                    ].map((c) => (
-                      <button
-                        key={c.color}
-                        type="button"
-                        onClick={() => setSolidColor(c.color)}
-                        className={`w-3.5 h-3.5 rounded-full border transition cursor-pointer ${
-                          solidColor === c.color ? 'ring-2 ring-indigo-400 scale-110' : 'border-slate-600 opacity-70 hover:opacity-100'
-                        }`}
-                        style={{ backgroundColor: c.color }}
-                        title={`${c.label} solid tone`}
-                      />
-                    ))}
-                  </div>
+          {isHudOpen && (
+            <div className="flex flex-col gap-2 bg-[#0B1424]/95 backdrop-blur-md border border-slate-700/80 p-2.5 rounded-xl text-[11px] shadow-2xl w-48 max-h-[calc(100%-3.5rem)] overflow-y-auto">
+              {/* Panel Compatibility Quick Toggle in HUD */}
+              <div className="pb-2 border-b border-slate-800 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-slate-400 font-semibold">Panel Fit Check</span>
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                      (panelCompatibilityMode || showPanelLayout)
+                        ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {(panelCompatibilityMode || showPanelLayout) ? 'ON' : 'OFF'}
+                  </span>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPanelCompatibilityMode((prev) => {
+                      const next = !prev;
+                      setShowPanelLayout(next);
+                      return next;
+                    });
+                  }}
+                  className={`w-full py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    (panelCompatibilityMode || showPanelLayout)
+                      ? 'bg-[#10B981] text-white shadow-sm'
+                      : 'bg-[#101E32] text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <Zap size={12} className={(panelCompatibilityMode || showPanelLayout) ? 'text-[#FFC857]' : 'text-slate-400'} />
+                  <span>{(panelCompatibilityMode || showPanelLayout) ? 'Hide Placements' : 'Verify & Plant Panels'}</span>
+                </button>
               </div>
-            )}
-          </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-slate-400 font-semibold px-1">Layers</span>
+                <button
+                  type="button"
+                  onClick={() => setShowAiModel((p) => !p)}
+                  className={`flex items-center gap-1.5 px-2 py-1 rounded-lg transition cursor-pointer ${
+                    showAiModel ? 'bg-[#101E32] text-[#FFC857] font-semibold border border-[#F5A623]/30' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {showAiModel ? <Eye size={12} /> : <EyeOff size={12} />}
+                  <span>3D Rooftop Mesh</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowMeasuredBoundary((p) => !p)}
+                  className={`flex items-center gap-1.5 px-2 py-1 rounded-lg transition cursor-pointer ${
+                    showMeasuredBoundary ? 'bg-[#101E32] text-[#FFC857] font-semibold border border-[#F5A623]/30' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {showMeasuredBoundary ? <Eye size={12} /> : <EyeOff size={12} />}
+                  <span>Roof Perimeter (CAD)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPanelLayout((p) => {
+                      const next = !p;
+                      setPanelCompatibilityMode(next);
+                      return next;
+                    });
+                  }}
+                  className={`flex items-center gap-1.5 px-2 py-1 rounded-lg transition cursor-pointer ${
+                    (showPanelLayout || panelCompatibilityMode) ? 'bg-[#101E32] text-[#10B981] font-semibold border border-emerald-500/30' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {(showPanelLayout || panelCompatibilityMode) ? <Eye size={12} /> : <EyeOff size={12} />}
+                  <span>Panel Layout</span>
+                </button>
+              </div>
+
+              {/* Shading Style: Textured vs Solid CAD */}
+              <div className="pt-2 border-t border-slate-800 flex flex-col gap-1.5">
+                <span className="text-slate-400 font-semibold px-1 flex items-center justify-between">
+                  <span>Shading Mode</span>
+                  {solidMode && <span className="text-[10px] text-[#F5A623] font-bold">Clear Solid</span>}
+                </span>
+                <div className="grid grid-cols-2 gap-1 bg-[#101E32] p-0.5 rounded-lg border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setSolidMode(false)}
+                    className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-semibold transition cursor-pointer ${
+                      !solidMode
+                        ? 'bg-[#F5A623] text-[#0B1424] shadow font-bold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                    title="Render with realistic satellite texture map"
+                  >
+                    <Palette size={11} />
+                    <span>Textured</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSolidMode(true)}
+                    className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-semibold transition cursor-pointer ${
+                      solidMode
+                        ? 'bg-[#F5A623] text-[#0B1424] shadow font-bold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                    title="Solid CAD mode for high-contrast, crystal-clear rooftop geometry"
+                  >
+                    <Box size={11} />
+                    <span>Solid CAD</span>
+                  </button>
+                </div>
+
+                {solidMode && (
+                  <div className="flex flex-col gap-1.5 pt-1.5 border-t border-slate-800/60 bg-[#101E32]/80 p-1.5 rounded-lg">
+                    <label className="flex items-center justify-between text-slate-300 cursor-pointer">
+                      <span>Edge Lines</span>
+                      <input
+                        type="checkbox"
+                        checked={showEdges}
+                        onChange={(e) => setShowEdges(e.target.checked)}
+                        className="rounded accent-[#F5A623] h-3 w-3 cursor-pointer"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between text-slate-300 cursor-pointer">
+                      <span>Wireframe</span>
+                      <input
+                        type="checkbox"
+                        checked={wireframe}
+                        onChange={(e) => setWireframe(e.target.checked)}
+                        className="rounded accent-[#F5A623] h-3 w-3 cursor-pointer"
+                      />
+                    </label>
+                    <div className="flex items-center justify-between pt-0.5">
+                      <span className="text-slate-400">Tone:</span>
+                      <div className="flex items-center gap-1.5">
+                        {[
+                          { label: 'Slate', color: '#cbd5e1' },
+                          { label: 'White', color: '#f8fafc' },
+                          { label: 'Clay', color: '#94a3b8' },
+                        ].map((c) => (
+                          <button
+                            key={c.color}
+                            type="button"
+                            onClick={() => setSolidColor(c.color)}
+                            className={`w-3.5 h-3.5 rounded-full border transition cursor-pointer ${
+                              solidColor === c.color ? 'ring-2 ring-[#F5A623] scale-110' : 'border-slate-600 opacity-70 hover:opacity-100'
+                            }`}
+                            style={{ backgroundColor: c.color }}
+                            title={`${c.label} solid tone`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* ─── FINE-TUNING ALIGNMENT CONTROLS ─── */}
-      <div className="p-3 bg-slate-900 border-t border-slate-800 text-2xs space-y-2">
-        <div className="flex items-center justify-between">
+      {/* ─── FINE-TUNING ALIGNMENT & SOLAR LIGHTING CONTROLS ─── */}
+      <div className="p-3 bg-[#101E32] border-t border-slate-800/90 text-[11px] space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-slate-400 font-semibold uppercase tracking-wider block">
-            Visual Alignment Tuning
+            Visual Alignment &amp; Sun Inspection
           </span>
-          <div className="flex items-center gap-1.5 bg-slate-950 px-2 py-0.5 rounded-lg border border-slate-800">
+          <div className="flex items-center gap-1.5 bg-[#0B1424] px-2 py-0.5 rounded-lg border border-slate-800">
             <span className="text-slate-400">Render:</span>
             <button
               type="button"
               onClick={() => setSolidMode(false)}
-              className={`px-1.5 py-0.5 rounded cursor-pointer transition ${!solidMode ? 'bg-blue-600 text-white font-bold' : 'text-slate-400 hover:text-white'}`}
+              className={`px-1.5 py-0.5 rounded cursor-pointer transition ${!solidMode ? 'bg-[#F5A623] text-[#0B1424] font-bold' : 'text-slate-400 hover:text-white'}`}
             >
               Textured
             </button>
             <button
               type="button"
               onClick={() => setSolidMode(true)}
-              className={`px-1.5 py-0.5 rounded cursor-pointer transition ${solidMode ? 'bg-indigo-600 text-white font-bold' : 'text-slate-400 hover:text-white'}`}
+              className={`px-1.5 py-0.5 rounded cursor-pointer transition ${solidMode ? 'bg-[#F5A623] text-[#0B1424] font-bold' : 'text-slate-400 hover:text-white'}`}
             >
               Solid CAD
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           {/* Rotation Control */}
           <div className="flex flex-col gap-1">
             <div className="flex justify-between text-slate-300">
               <span>Rotation</span>
-              <span>{rotationDeg}°</span>
+              <span className="font-mono text-white">{rotationDeg}°</span>
             </div>
             <input
               type="range"
@@ -1590,7 +1999,7 @@ export default function Model3DCanvas({
               max="360"
               value={rotationDeg}
               onChange={(e) => setRotationDeg(Number(e.target.value))}
-              className="accent-blue-500 h-1 bg-slate-800 rounded cursor-pointer"
+              className="accent-[#F5A623] h-1 bg-[#0B1424] rounded cursor-pointer"
             />
           </div>
 
@@ -1598,7 +2007,7 @@ export default function Model3DCanvas({
           <div className="flex flex-col gap-1">
             <div className="flex justify-between text-slate-300">
               <span>Scale</span>
-              <span>{scaleFactor.toFixed(2)}x</span>
+              <span className="font-mono text-white">{scaleFactor.toFixed(2)}x</span>
             </div>
             <input
               type="range"
@@ -1607,7 +2016,7 @@ export default function Model3DCanvas({
               step="0.05"
               value={scaleFactor}
               onChange={(e) => setScaleFactor(Number(e.target.value))}
-              className="accent-blue-500 h-1 bg-slate-800 rounded cursor-pointer"
+              className="accent-[#F5A623] h-1 bg-[#0B1424] rounded cursor-pointer"
             />
           </div>
 
@@ -1615,7 +2024,7 @@ export default function Model3DCanvas({
           <div className="flex flex-col gap-1">
             <div className="flex justify-between text-slate-300">
               <span>Elevation</span>
-              <span>{elevation.toFixed(1)}m</span>
+              <span className="font-mono text-white">{elevation.toFixed(1)}m</span>
             </div>
             <input
               type="range"
@@ -1624,7 +2033,27 @@ export default function Model3DCanvas({
               step="0.2"
               value={elevation}
               onChange={(e) => setElevation(Number(e.target.value))}
-              className="accent-blue-500 h-1 bg-slate-800 rounded cursor-pointer"
+              className="accent-[#F5A623] h-1 bg-[#0B1424] rounded cursor-pointer"
+            />
+          </div>
+
+          {/* Sun Azimuth Inspection Control (Visual Only) */}
+          <div className="flex flex-col gap-1">
+            <div className="flex justify-between text-slate-300">
+              <span className="flex items-center gap-1">
+                <Sun size={11} className="text-[#FFC857]" />
+                <span>Sun Angle</span>
+              </span>
+              <span className="font-mono text-[#FFC857]">{sunAzimuthDeg}°</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="360"
+              step="2"
+              value={sunAzimuthDeg}
+              onChange={(e) => setSunAzimuthDeg(Number(e.target.value))}
+              className="accent-[#FFC857] h-1 bg-[#0B1424] rounded cursor-pointer"
             />
           </div>
         </div>

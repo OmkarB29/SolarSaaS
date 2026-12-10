@@ -5,6 +5,7 @@ import com.mpc.analysis.domain.Analysis;
 import com.mpc.email.domain.EmailHistory;
 import com.mpc.email.repository.EmailHistoryRepository;
 import com.mpc.report.domain.Report;
+import com.mpc.solar.web.dto.SolarPotentialDTO;
 import com.mpc.user.domain.User;
 import jakarta.mail.internet.MimeMessage;
 import org.slf4j.Logger;
@@ -23,11 +24,14 @@ import java.net.http.HttpResponse;
 import java.text.NumberFormat;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.UUID;
 
 @Service
 public class EmailService {
@@ -86,10 +90,28 @@ public class EmailService {
     }
 
     public EmailHistory sendAnalysisReportEmail(User user, Report report, Analysis analysis, String language) {
+        return sendAnalysisReportEmail(user, report, analysis, null, language, null, null, null, null);
+    }
+
+    public EmailHistory sendAnalysisReportEmail(User user,
+                                                Report report,
+                                                Analysis analysis,
+                                                SolarPotentialDTO solarData,
+                                                String language,
+                                                byte[] customPdfBytes,
+                                                String customPdfFilename,
+                                                String explicitReportId,
+                                                String overrideCustomerName) {
         String lang = normalizeLanguage(language != null ? language : user.getPreferredLanguage());
         String recipientEmail = user.getEmail();
         String subject = getLocalizedSubject(lang);
         Instant now = Instant.now();
+
+        String resolvedReportId = (explicitReportId != null && !explicitReportId.isBlank())
+                ? explicitReportId.trim()
+                : buildReportId(report != null ? report.getId() : (analysis != null ? analysis.getId() : null));
+
+        String resolvedFilename = sanitizeAttachmentFilename(customPdfFilename, resolvedReportId);
 
         if (!isMailConfigured()) {
             String warning = "No email delivery provider configured (set RESEND_API_KEY, BREVO_API_KEY, or MAIL_USERNAME/PASSWORD).";
@@ -99,21 +121,25 @@ public class EmailService {
         }
 
         try {
-            byte[] pdfBytes = pdfGenerationService.generateAnalysisPdf(analysis, lang);
-            String htmlBody = buildHtmlBody(user, analysis, lang);
+            byte[] pdfBytes = isValidPdfBytes(customPdfBytes)
+                    ? customPdfBytes
+                    : pdfGenerationService.generateAssessmentPdf(
+                            user, report, analysis, solarData, lang, resolvedReportId, overrideCustomerName);
+
+            String htmlBody = buildHtmlBody(user, analysis, solarData, lang, resolvedReportId, overrideCustomerName);
 
             if (isResendConfigured()) {
-                log.info("[AUTO-EMAIL] Sending localized ({}) report to {} via Resend HTTPS API (Port 443)...", lang, recipientEmail);
-                sendViaResendHttp(recipientEmail, subject, htmlBody, pdfBytes);
+                log.info("[AUTO-EMAIL] Sending synchronized SolarScope ({}) report [{}] to {} via Resend HTTPS API...", lang, resolvedFilename, recipientEmail);
+                sendViaResendHttp(recipientEmail, subject, htmlBody, pdfBytes, resolvedFilename);
             } else if (isBrevoConfigured()) {
-                log.info("[AUTO-EMAIL] Sending localized ({}) report to {} via Brevo HTTPS API (Port 443)...", lang, recipientEmail);
-                sendViaBrevoHttp(recipientEmail, user.getUsername(), subject, htmlBody, pdfBytes);
+                log.info("[AUTO-EMAIL] Sending synchronized SolarScope ({}) report [{}] to {} via Brevo HTTPS API...", lang, resolvedFilename, recipientEmail);
+                sendViaBrevoHttp(recipientEmail, user.getUsername(), subject, htmlBody, pdfBytes, resolvedFilename);
             } else {
-                log.info("[AUTO-EMAIL] Sending localized ({}) report to {} via standard SMTP ({}:{})...", lang, recipientEmail, mailHost, mailPort);
-                sendViaSmtp(recipientEmail, subject, htmlBody, pdfBytes);
+                log.info("[AUTO-EMAIL] Sending synchronized SolarScope ({}) report [{}] to {} via SMTP ({}:{})...", lang, resolvedFilename, recipientEmail, mailHost, mailPort);
+                sendViaSmtp(recipientEmail, subject, htmlBody, pdfBytes, resolvedFilename);
             }
 
-            log.info("[AUTO-EMAIL] Successfully delivered localized ({}) report email with PDF attachment to {}", lang, recipientEmail);
+            log.info("[AUTO-EMAIL] Successfully delivered synchronized ({}) report email with PDF attachment {} to {}", lang, resolvedFilename, recipientEmail);
             EmailHistory history = new EmailHistory(user, report, recipientEmail, subject, "SENT", now, null);
             return emailHistoryRepository.save(history);
         } catch (Exception e) {
@@ -130,16 +156,42 @@ public class EmailService {
         }
     }
 
-    private void sendViaResendHttp(String recipientEmail, String subject, String htmlBody, byte[] pdfBytes) throws Exception {
+    private boolean isValidPdfBytes(byte[] bytes) {
+        return bytes != null && bytes.length >= 5
+                && bytes[0] == '%'
+                && bytes[1] == 'P'
+                && bytes[2] == 'D'
+                && bytes[3] == 'F'
+                && bytes[4] == '-';
+    }
+
+    private String sanitizeAttachmentFilename(String candidate, String reportId) {
+        if (candidate != null && !candidate.isBlank()) {
+            String clean = candidate.trim().replaceAll("[^a-zA-Z0-9._-]", "_");
+            if (!clean.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
+                clean += ".pdf";
+            }
+            if (clean.length() >= 8) {
+                return clean;
+            }
+        }
+        return "SolarScope-Solar-Assessment-Report-" + reportId + ".pdf";
+    }
+
+    private String buildReportId(Long recordId) {
+        String day = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneId.of("Asia/Kolkata")).format(Instant.now());
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 4).toUpperCase(Locale.ROOT);
+        return "SS-RP-" + (recordId != null ? recordId : "LIVE") + "-" + day + "-" + suffix;
+    }
+
+    private void sendViaResendHttp(String recipientEmail, String subject, String htmlBody, byte[] pdfBytes, String filename) throws Exception {
         String base64Pdf = Base64.getEncoder().encodeToString(pdfBytes);
         Map<String, Object> attachment = Map.of(
-                "filename", "SolarSaaS-Analysis-Report.pdf",
+                "filename", filename,
                 "content", base64Pdf
         );
 
-        String fromAddress = (mailUsername != null && mailUsername.contains("@")) 
-                ? "SolarScope CleanEnergy <onboarding@resend.dev>" 
-                : "SolarScope <onboarding@resend.dev>";
+        String fromAddress = "SolarScope <onboarding@resend.dev>";
 
         Map<String, Object> payload = Map.of(
                 "from", fromAddress,
@@ -164,10 +216,10 @@ public class EmailService {
         }
     }
 
-    private void sendViaBrevoHttp(String recipientEmail, String recipientName, String subject, String htmlBody, byte[] pdfBytes) throws Exception {
+    private void sendViaBrevoHttp(String recipientEmail, String recipientName, String subject, String htmlBody, byte[] pdfBytes, String filename) throws Exception {
         String base64Pdf = Base64.getEncoder().encodeToString(pdfBytes);
         Map<String, Object> attachment = Map.of(
-                "name", "SolarSaaS-Analysis-Report.pdf",
+                "name", filename,
                 "content", base64Pdf
         );
 
@@ -179,7 +231,7 @@ public class EmailService {
 
         Map<String, Object> to = Map.of(
                 "email", recipientEmail,
-                "name", recipientName != null && !recipientName.isBlank() ? recipientName : "Solar Energy Client"
+                "name", recipientName != null && !recipientName.isBlank() ? recipientName : "SolarScope Client"
         );
 
         Map<String, Object> payload = Map.of(
@@ -206,23 +258,21 @@ public class EmailService {
         }
     }
 
-    private void sendViaSmtp(String recipientEmail, String subject, String htmlBody, byte[] pdfBytes) throws Exception {
+    private void sendViaSmtp(String recipientEmail, String subject, String htmlBody, byte[] pdfBytes, String filename) throws Exception {
         JavaMailSender mailSender = createMailSender();
         MimeMessage mimeMessage = mailSender.createMimeMessage();
         MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, true, "UTF-8");
 
-        helper.setFrom(mailUsername, "SolarSaaS CleanEnergy");
+        helper.setFrom(mailUsername, "SolarScope Intelligence");
         helper.setTo(recipientEmail);
         helper.setSubject(subject);
         helper.setText(htmlBody, true);
-
-        String filename = "SolarSaaS-Analysis-Report.pdf";
         helper.addAttachment(filename, new ByteArrayResource(pdfBytes), "application/pdf");
 
         mailSender.send(mimeMessage);
     }
 
-    private JavaMailSender createMailSender() {
+    public JavaMailSender createMailSender() {
         JavaMailSenderImpl sender = new JavaMailSenderImpl();
         sender.setHost(mailHost);
         sender.setPort(mailPort);
@@ -260,114 +310,50 @@ public class EmailService {
 
     private String getLocalizedSubject(String lang) {
         return switch (lang) {
-            case "hi" -> "SolarSaaS सौर विश्लेषण रिपोर्ट - Rooftop Solar Feasibility";
-            case "mr" -> "SolarSaaS सौर विश्लेषण अहवाल - Rooftop Solar Feasibility";
-            case "kn" -> "SolarSaaS ಸೌರ ವಿಶ್ಲೇಷಣಾ ವರದಿ - Rooftop Solar Feasibility";
-            default -> "SolarSaaS Solar Analysis Report - Rooftop Feasibility";
+            case "hi" -> "Your SolarScope Rooftop Solar Assessment Report (सौर मूल्यांकन रिपोर्ट)";
+            case "mr" -> "Your SolarScope Rooftop Solar Assessment Report (सौर मूल्यांकन अहवाल)";
+            case "kn" -> "Your SolarScope Rooftop Solar Assessment Report (ಸೌರ ಮೌಲ್ಯಮಾಪನ ವರದಿ)";
+            default -> "Your SolarScope Rooftop Solar Assessment Report";
         };
     }
 
-    private String buildHtmlBody(User user, Analysis analysis, String lang) {
-        String name = user.getUsername() != null ? user.getUsername() : "Solar Energy Pro";
+    private String buildHtmlBody(User user,
+                                 Analysis analysis,
+                                 SolarPotentialDTO solarData,
+                                 String lang,
+                                 String reportId,
+                                 String overrideCustomerName) {
+        String name = (overrideCustomerName != null && !overrideCustomerName.isBlank())
+                ? overrideCustomerName.trim()
+                : (user.getUsername() != null && !user.getUsername().isBlank() ? user.getUsername() : "SolarScope Client");
+
+        String location = (solarData != null && solarData.getAddress() != null && !solarData.getAddress().isBlank())
+                ? solarData.getAddress()
+                : (analysis.getLocationName() != null ? analysis.getLocationName() : "Analyzed Rooftop Site");
+
         String area = format(analysis.getRoofArea()) + " m² (Usable: " + format(analysis.getUsableArea()) + " m²)";
         String panels = format(analysis.getEstimatedPanels()) + " modules";
         String systemSize = format(analysis.getSystemSize()) + " kWp";
         String generation = format(analysis.getAnnualGeneration()) + " kWh / year (" + format(analysis.getMonthlyGeneration()) + " kWh/mo)";
         String savings = "INR " + format(analysis.getAnnualSavings()) + " / year";
         String roi = format(analysis.getRoi()) + "% (Payback ~" + format(analysis.getPaybackPeriod()) + " yrs)";
-        String weather = (analysis.getWeatherAdjustment() != null && analysis.getWeatherAdjustment() > 0 ? "+" : "") + format(analysis.getWeatherAdjustment()) + "% microclimate factor";
-        String battery = format(analysis.getBatteryRecommendation()) + " kWh LiFePO4 battery pack";
-
-        // Localized strings
-        String headerTitle = switch (lang) {
-            case "hi" -> "SolarSaaS सौर विश्लेषण रिपोर्ट";
-            case "mr" -> "SolarSaaS सौर विश्लेषण अहवाल";
-            case "kn" -> "SolarSaaS ಸೌರ ವಿಶ್ಲೇಷಣಾ ವರದಿ";
-            default -> "SolarSaaS Solar Analysis Report";
-        };
-
-        String headerSubtitle = switch (lang) {
-            case "hi" -> "स्वचालित व्यवहार्यता और आर्थिक मूल्यांकन";
-            case "mr" -> "स्वयंचलित व्यवहार्यता आणि आर्थिक मूल्यांकन";
-            case "kn" -> "ಸ್ವಯಂಚಾಲಿತ ಕಾರ್ಯಸಾಧ್ಯತೆ ಮತ್ತು ಆರ್ಥಿಕ ಮೌಲ್ಯಮಾಪನ";
-            default -> "Automated Feasibility & Economic Appraisal";
-        };
+        String co2 = format(analysis.getCo2Reduction()) + " kg CO2 / year";
+        String scoreLine = (solarData != null && solarData.getSolarScore() > 0)
+                ? roundStr(solarData.getSolarScore()) + " / 100 (" + (solarData.getSolarQualityLabel() != null ? solarData.getSolarQualityLabel() : "Verified") + ")"
+                : "Attached in Full Report";
 
         String greeting = switch (lang) {
-            case "hi" -> "नमस्ते <strong>" + name + "</strong>,";
-            case "mr" -> "नमस्कार <strong>" + name + "</strong>,";
-            case "kn" -> "ನಮಸ್ಕಾರ <strong>" + name + "</strong>,";
-            default -> "Hello <strong>" + name + "</strong>,";
+            case "hi" -> "नमस्ते <strong>" + escapeHtml(name) + "</strong>,";
+            case "mr" -> "नमस्कार <strong>" + escapeHtml(name) + "</strong>,";
+            case "kn" -> "ನಮಸ್ಕಾರ <strong>" + escapeHtml(name) + "</strong>,";
+            default -> "Hello <strong>" + escapeHtml(name) + "</strong>,";
         };
 
         String intro = switch (lang) {
-            case "hi" -> "आपका तकनीकी रूफटॉप सौर मूल्यांकन तैयार है। विस्तृत PDF रिपोर्ट इस ईमेल के साथ संलग्न है।";
-            case "mr" -> "तुमचे तांत्रिक रूफटॉप सौर मूल्यांकन तयार आहे. तपशीलवार PDF अहवाल या ईमेलसोबत जोडलेला आहे.";
-            case "kn" -> "ನಿಮ್ಮ ತಾಂತ್ರಿಕ ರೂಫ್‌ಟಾಪ್ ಸೌರ ಮೌಲ್ಯಮಾಪನ ಸಿದ್ಧವಾಗಿದೆ. ವಿವರವಾದ PDF ವರದಿಯನ್ನು ಈ ಇಮೇಲ್‌ನೊಂದಿಗೆ ಲಗತ್ತಿಸಲಾಗಿದೆ.";
-            default -> "Your technical rooftop solar assessment is ready. A detailed PDF report is attached to this email.";
-        };
-
-        String lblSystemSize = switch (lang) {
-            case "hi" -> "अनुमानित सिस्टम क्षमता";
-            case "mr" -> "अंदाजे सिस्टम आकार";
-            case "kn" -> "ಅಂದಾಜು ಸಿಸ್ಟಮ್ ಗಾತ್ರ";
-            default -> "Estimated System Size";
-        };
-
-        String lblArea = switch (lang) {
-            case "hi" -> "छत का क्षेत्रफल";
-            case "mr" -> "छताचे क्षेत्रफळ";
-            case "kn" -> "ಮೇಲ್ಛಾವಣಿ ವಿಸ್ತೀರ್ಣ";
-            default -> "Rooftop Area";
-        };
-
-        String lblGen = switch (lang) {
-            case "hi" -> "वार्षिक सौर ऊर्जा उत्पादन";
-            case "mr" -> "वार्षिक सौर ऊर्जा निर्मिती";
-            case "kn" -> "ವಾರ್ಷಿಕ ಸೌರ ಉತ್ಪಾದನೆ";
-            default -> "Annual Solar Generation";
-        };
-
-        String lblSavings = switch (lang) {
-            case "hi" -> "अनुमानित वार्षिक बचत";
-            case "mr" -> "अंदाजे वार्षिक बचत";
-            case "kn" -> "ಅಂದಾಜು ವಾರ್ಷಿಕ ಉಳಿತಾಯ";
-            default -> "Estimated Annual Savings";
-        };
-
-        String lblRoi = switch (lang) {
-            case "hi" -> "निवेश पर प्रतिलाभ (ROI)";
-            case "mr" -> "गुंतवणुकीवरील परतावा (ROI)";
-            case "kn" -> "ಹೂಡಿಕೆಯ ಮೇಲಿನ ಆದಾಯ (ROI)";
-            default -> "Return on Investment (ROI)";
-        };
-
-        String lblWeather = switch (lang) {
-            case "hi" -> "सौर विकिरण कारक";
-            case "mr" -> "सौर विकिरण घटक";
-            case "kn" -> "ಸೌರ ವಿಕಿರಣ ಅಂಶ";
-            default -> "Solar Irradiance Factor";
-        };
-
-        String lblBattery = switch (lang) {
-            case "hi" -> "बैटरी स्टोरेज सलाह";
-            case "mr" -> "बॅटरी स्टोरेज सल्ला";
-            case "kn" -> "ಬ್ಯಾಟರಿ ಸಂಗ್ರಹಣೆ ಸಲಹೆ";
-            default -> "Battery Storage Advice";
-        };
-
-        String outro = switch (lang) {
-            case "hi" -> "इंटरएक्टिव सोलर रे ट्रेसिंग, 3D शैडो, पैनल लेआउट देखने या औपचारिक ईपीसी प्रस्ताव प्रस्तुत करने के लिए अपने SolarSaaS डैशबोर्ड में लॉगिन करें।";
-            case "mr" -> "परस्परसंवादी सौर रे ट्रेसिंग, 3D सावल्या, पॅनेल लेआउट पाहण्यासाठी किंवा औपचारिक ईपीसी प्रस्ताव सादर करण्यासाठी आपल्या SolarSaaS डॅशबोर्डवर साइन इन करा.";
-            case "kn" -> "ಸಂವಾದಾತ್ಮಕ ಸೌರ ಕಿರಣ ಟ್ರೇಸಿಂಗ್, 3D ನೆರಳುಗಳು, ಪ್ಯಾನಲ್ ಲೇಔಟ್‌ಗಳನ್ನು ವೀಕ್ಷಿಸಲು ಅಥವಾ ಔಪಚಾರಿಕ ಇಪಿಸಿ ಪ್ರಸ್ತಾವನೆಗಳನ್ನು ಸಲ್ಲಿಸಲು ನಿಮ್ಮ SolarSaaS ಡ್ಯಾಶ್‌ಬೋರ್ಡ್‌ಗೆ ಸೈನ್ ಇನ್ ಮಾಡಿ.";
-            default -> "To view interactive solar ray tracing, 3D azimuth shadows, panel layouts, or submit formal EPC installation proposals, sign in to your SolarSaaS dashboard.";
-        };
-
-        String footer = switch (lang) {
-            case "hi" -> "&copy; 2026 SolarSaaS प्लेटफॉर्म। सभी के लिए स्वच्छ ऊर्जा तकनीक।";
-            case "mr" -> "&copy; 2026 SolarSaaS प्लॅटफॉर्म. प्रत्येकासाठी स्वच्छ ऊर्जा तंत्रज्ञान.";
-            case "kn" -> "&copy; 2026 SolarSaaS ಪ್ಲಾಟ್‌ಫಾರ್ಮ್. ಎಲ್ಲರಿಗೂ ಸ್ವಚ್ಛ ಇಂಧನ ತಂತ್ರಜ್ಞಾನ.";
-            default -> "&copy; 2026 SolarSaaS Platform. Clean Energy Technology for Everyone.";
+            case "hi" -> "आपका पूर्ण SolarScope रूफटॉप सौर मूल्यांकन तैयार है और इस ईमेल के साथ संलग्न है।";
+            case "mr" -> "तुमचे पूर्ण SolarScope रूफटॉप सौर मूल्यांकन तयार आहे आणि या ईमेलसोबत जोडलेले आहे.";
+            case "kn" -> "ನಿಮ್ಮ ಸಂಪೂರ್ಣ SolarScope ರೂಫ್‌ಟಾಪ್ ಸೌರ ಮೌಲ್ಯಮಾಪನ ಸಿದ್ಧವಾಗಿದೆ ಮತ್ತು ಈ ಇಮೇಲ್‌ನೊಂದಿಗೆ ಲಗತ್ತಿಸಲಾಗಿದೆ.";
+            default -> "Your multi-page SolarScope Rooftop Solar Potential & Feasibility Assessment is ready and attached to this email as a PDF.";
         };
 
         return """
@@ -376,80 +362,101 @@ public class EmailService {
             <head>
               <meta charset="UTF-8">
               <style>
-                body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; background-color: #f8fafc; margin: 0; padding: 20px; }
-                .container { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; }
-                .header { background: #0f172a; color: #ffffff; padding: 24px; text-align: center; }
-                .header h1 { margin: 0; font-size: 22px; color: #f59e0b; }
+                body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #172033; background-color: #f5f7fb; margin: 0; padding: 20px; }
+                .container { max-width: 620px; margin: 0 auto; background: #ffffff; border-radius: 14px; border: 1px solid #e2e8f0; overflow: hidden; }
+                .header { background: #0B1424; color: #ffffff; padding: 26px 24px; border-bottom: 3px solid #F5A623; }
+                .header h1 { margin: 0; font-size: 20px; color: #FFC857; letter-spacing: -0.01em; }
+                .badge { display: inline-block; margin-top: 8px; background: #101E32; color: #10B981; border: 1px solid #294166; border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 600; }
                 .content { padding: 24px; }
-                .metric-box { background: #f1f5f9; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
-                .metric-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #e2e8f0; }
-                .metric-label { color: #64748b; font-size: 13px; }
-                .metric-val { font-weight: 600; color: #0f172a; font-size: 13px; text-align: right; }
-                .footer { background: #f8fafc; padding: 16px; text-align: center; font-size: 12px; color: #94a3b8; border-top: 1px solid #e2e8f0; }
+                .metric-box { background: #F5F7FB; border-radius: 10px; border: 1px solid #e2e8f0; padding: 14px 16px; margin: 16px 0; }
+                .metric-row { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid #e2e8f0; }
+                .metric-label { color: #64748B; font-size: 13px; }
+                .metric-val { font-weight: 600; color: #172033; font-size: 13px; text-align: right; }
+                .footer { background: #F5F7FB; padding: 16px 24px; text-align: center; font-size: 12px; color: #64748B; border-top: 1px solid #e2e8f0; }
               </style>
             </head>
             <body>
               <div class="container">
                 <div class="header">
-                  <h1>%s</h1>
-                  <p style="margin: 4px 0 0; font-size: 13px; color: #94a3b8;">%s</p>
+                  <h1>SolarScope — Rooftop Solar Assessment Report</h1>
+                  <p style="margin: 5px 0 0; font-size: 13px; color: #cbd5e1;">Technical, Energy, Financial &amp; Environmental Feasibility</p>
+                  <span class="badge">Report ID: %s</span>
                 </div>
                 <div class="content">
-                  <p>%s</p>
-                  <p>%s</p>
-                  
+                  <p style="margin-top:0;">%s</p>
+                  <p style="color:#475569; line-height:1.55;">%s</p>
+
                   <div class="metric-box">
                     <div class="metric-row">
-                      <span class="metric-label">%s</span>
+                      <span class="metric-label">Project Location</span>
+                      <span class="metric-val">%s</span>
+                    </div>
+                    <div class="metric-row">
+                      <span class="metric-label">Solar Potential Score</span>
+                      <span class="metric-val">%s</span>
+                    </div>
+                    <div class="metric-row">
+                      <span class="metric-label">System Capacity</span>
                       <span class="metric-val">%s (%s)</span>
                     </div>
                     <div class="metric-row">
-                      <span class="metric-label">%s</span>
+                      <span class="metric-label">Roof Area</span>
                       <span class="metric-val">%s</span>
                     </div>
                     <div class="metric-row">
-                      <span class="metric-label">%s</span>
+                      <span class="metric-label">Annual Solar Generation</span>
                       <span class="metric-val">%s</span>
                     </div>
                     <div class="metric-row">
-                      <span class="metric-label">%s</span>
+                      <span class="metric-label">Estimated Annual Savings</span>
                       <span class="metric-val">%s</span>
                     </div>
                     <div class="metric-row">
-                      <span class="metric-label">%s</span>
-                      <span class="metric-val">%s</span>
-                    </div>
-                    <div class="metric-row">
-                      <span class="metric-label">%s</span>
+                      <span class="metric-label">Projected Year-1 ROI &amp; Payback</span>
                       <span class="metric-val">%s</span>
                     </div>
                     <div class="metric-row" style="border-bottom: none;">
-                      <span class="metric-label">%s</span>
+                      <span class="metric-label">Annual CO2 Reduction</span>
                       <span class="metric-val">%s</span>
                     </div>
                   </div>
 
-                  <p style="font-size: 13px; color: #64748b; line-height: 1.5;">
-                    %s
+                  <p style="font-size: 12.5px; color: #64748B; line-height: 1.5; margin-bottom: 0;">
+                    The attached multi-page PDF contains your complete Cover Page, Customer Dossier, Executive Summary, Rooftop Technical Assessment, Energy Generation Analytics, Financial Feasibility Schedule, Environmental Impact, and Engineering Recommendations.
                   </p>
                 </div>
                 <div class="footer">
-                  <p>%s</p>
+                  <p style="margin:0;">&copy; 2026 SolarScope • Living Solar Intelligence Platform</p>
                 </div>
               </div>
             </body>
             </html>
             """.formatted(
-                headerTitle, headerSubtitle, greeting, intro,
-                lblSystemSize, systemSize, panels,
-                lblArea, area,
-                lblGen, generation,
-                lblSavings, savings,
-                lblRoi, roi,
-                lblWeather, weather,
-                lblBattery, battery,
-                outro, footer
+                escapeHtml(reportId),
+                greeting,
+                intro,
+                escapeHtml(location),
+                escapeHtml(scoreLine),
+                escapeHtml(systemSize),
+                escapeHtml(panels),
+                escapeHtml(area),
+                escapeHtml(generation),
+                escapeHtml(savings),
+                escapeHtml(roi),
+                escapeHtml(co2)
         );
+    }
+
+    private String escapeHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;");
+    }
+
+    private String roundStr(double v) {
+        return numberFormat.format(Math.round(v * 10.0) / 10.0);
     }
 
     private String format(Double value) {

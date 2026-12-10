@@ -1,27 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  AlertCircle, 
-  CheckCircle2, 
-  Compass, 
-  Layers, 
-  MapPin, 
-  Sun, 
-  ArrowRight, 
-  Trash2, 
+import {
+  CheckCircle2,
+  Compass,
+  Layers,
+  Sun,
+  ArrowRight,
+  Trash2,
   Zap,
   Cpu,
+  ShieldAlert,
+  X,
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
 import AnalysisResults from '../components/map/AnalysisResults';
 import GoogleSolarMap from '../components/map/GoogleSolarMap';
 import SearchLocation from '../components/map/SearchLocation';
 import { analysisApiService } from '../services/analysisApiService';
-import { reportApiService } from '../services/reportApiService';
 import { geocodingService } from '../services/geocodingService';
 import { weatherApiService } from '../services/weatherApiService';
 import { googleSolarService } from '../services/googleSolarService';
-import { applyWeatherAdjustment, calculatePolygonMetrics, calculateRooftopArea, estimateSolarAnalysis } from '../services/solarAnalysisService';
+import {
+  applyWeatherAdjustment,
+  calculatePolygonMetrics,
+  calculateRooftopArea,
+  estimateSolarAnalysis,
+} from '../services/solarAnalysisService';
 import { isPointInPolygon } from '../utils/geoUtils';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -37,7 +41,7 @@ const getStoredRooftop = () => {
 
 const MapSelection = () => {
   const navigate = useNavigate();
-  const { t, language } = useLanguage();
+  const { t } = useLanguage();
 
   const storedRooftop = useMemo(() => getStoredRooftop(), []);
   const initialPosition = useMemo(() => {
@@ -46,11 +50,17 @@ const MapSelection = () => {
     }
     return DEFAULT_POSITION;
   }, [storedRooftop]);
-  const initialLabel = storedRooftop?.address || storedRooftop?.location || storedRooftop?.locationName || 'Bengaluru, Karnataka';
-  const initialPolygon = Array.isArray(storedRooftop?.polygonCoordinates) && storedRooftop.polygonCoordinates.length >= 3
-    ? storedRooftop.polygonCoordinates
-    : [];
-  const initialArea = storedRooftop?.roofArea || storedRooftop?.area || 0;
+  const initialLabel =
+    storedRooftop?.address || storedRooftop?.location || storedRooftop?.locationName || 'Bengaluru, Karnataka';
+  const initialPolygon =
+    Array.isArray(storedRooftop?.polygonCoordinates) && storedRooftop.polygonCoordinates.length >= 3
+      ? storedRooftop.polygonCoordinates
+      : [];
+  const initialObstacles = Array.isArray(storedRooftop?.obstacles) ? storedRooftop.obstacles : [];
+  const initialArea =
+    initialPolygon.length >= 3
+      ? calculatePolygonMetrics(initialPolygon, initialObstacles).areaM2
+      : storedRooftop?.roofArea || storedRooftop?.area || 0;
 
   const hasUserSelectedLocation = useRef(Boolean(storedRooftop?.latitude));
   const weatherDebounceRef = useRef(null);
@@ -62,9 +72,11 @@ const MapSelection = () => {
   const [markerPosition, setMarkerPosition] = useState(initialPosition);
   const [markerLabel, setMarkerLabel] = useState(initialLabel);
   const [polygonCoordinates, setPolygonCoordinates] = useState(initialPolygon);
+  const [obstacles, setObstacles] = useState(initialObstacles);
   const [area, setArea] = useState(initialArea);
   const [analysisResults, setAnalysisResults] = useState(null);
   const [isDrawing, setIsDrawing] = useState(false);
+  const [isDrawingObstacle, setIsDrawingObstacle] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [isSavingAnalysis, setIsSavingAnalysis] = useState(false);
@@ -76,16 +88,103 @@ const MapSelection = () => {
   const [error, setError] = useState('');
   const [saveFeedback, setSaveFeedback] = useState(null);
 
+  const persistStoredObstacles = useCallback(
+    (nextObstacles, coordinates = polygonCoordinates) => {
+      const nextMetrics = calculatePolygonMetrics(coordinates, nextObstacles);
+      const nextArea = coordinates.length >= 3 ? nextMetrics.areaM2 : 0;
+
+      if (coordinates.length >= 3) {
+        setArea(nextArea);
+      }
+
+      try {
+        const existing = getStoredRooftop();
+        if (existing) {
+          localStorage.setItem(
+            'solarscope.rooftop',
+            JSON.stringify({
+              ...existing,
+              polygonCoordinates: coordinates,
+              obstacles: nextObstacles,
+              obstacleBufferMeters: 0.5,
+              ...(nextArea > 0 || coordinates.length >= 3
+                ? {
+                    roofArea: nextArea,
+                    area: nextArea,
+                    grossArea: nextMetrics.grossAreaM2,
+                    obstacleArea: nextMetrics.obstacleAreaM2,
+                  }
+                : {}),
+            })
+          );
+        }
+
+        if (coordinates.length >= 3) {
+          const baseResults = estimateSolarAnalysis(nextArea);
+          const adjusted = weatherData ? applyWeatherAdjustment(baseResults, weatherData) : baseResults;
+          setAnalysisResults((prev) => (prev ? adjusted : prev));
+
+          const existingAnalysis = (() => {
+            try {
+              return JSON.parse(localStorage.getItem('latestAnalysis') || 'null');
+            } catch {
+              return null;
+            }
+          })();
+
+          const updatedAnalysis = {
+            ...(existingAnalysis || {}),
+            ...adjusted,
+            location: markerLabel,
+            locationName: markerLabel,
+            address: markerLabel,
+            latitude: markerPosition[0],
+            longitude: markerPosition[1],
+            roofArea: nextArea,
+            area: nextArea,
+            grossArea: nextMetrics.grossAreaM2,
+            obstacleArea: nextMetrics.obstacleAreaM2,
+            obstacles: nextObstacles,
+            usableArea: adjusted.panels * 2.5,
+            systemSize: Number((adjusted.panels * 0.4).toFixed(1)),
+            generatedAt: new Date().toISOString(),
+          };
+          localStorage.setItem('latestAnalysis', JSON.stringify(updatedAnalysis));
+          window.dispatchEvent(
+            new CustomEvent('solarscope:analysis-updated', { detail: updatedAnalysis })
+          );
+        }
+
+        window.dispatchEvent(new Event('storage'));
+      } catch {
+        // Ignore storage errors
+      }
+
+      return nextMetrics;
+    },
+    [polygonCoordinates, weatherData, markerLabel, markerPosition]
+  );
+
+  useEffect(() => {
+    if (initialPolygon.length >= 3 && storedRooftop && storedRooftop.roofArea !== initialArea) {
+      persistStoredObstacles(initialObstacles, initialPolygon);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const resetRooftopSelection = useCallback(() => {
     setPolygonCoordinates([]);
+    setObstacles([]);
     setArea(0);
     setAnalysisResults(null);
     setSaveFeedback(null);
     setIsDrawing(false);
+    setIsDrawingObstacle(false);
 
     try {
       const existing = JSON.parse(localStorage.getItem('solarscope.rooftop') || 'null');
-      const job = existing?.model3dJob || JSON.parse(localStorage.getItem('solarscope.model3dJob') || 'null');
+      const job =
+        existing?.model3dJob || JSON.parse(localStorage.getItem('solarscope.model3dJob') || 'null');
       if (job) {
         const history = JSON.parse(localStorage.getItem('solarscope.model3dHistory') || '[]');
         if (!history.some((h) => h.id === job.id)) {
@@ -101,16 +200,19 @@ const MapSelection = () => {
     window.dispatchEvent(new Event('storage'));
   }, []);
 
-  const updateLocation = useCallback((position, label, bounds = null, shouldResetRooftop = false) => {
-    setCenter(position);
-    setLocationBounds(bounds);
-    setMarkerPosition(position);
-    setMarkerLabel(label);
-    if (shouldResetRooftop) {
-      resetRooftopSelection();
-    }
-    setError('');
-  }, [resetRooftopSelection]);
+  const updateLocation = useCallback(
+    (position, label, bounds = null, shouldResetRooftop = false) => {
+      setCenter(position);
+      setLocationBounds(bounds);
+      setMarkerPosition(position);
+      setMarkerLabel(label);
+      if (shouldResetRooftop) {
+        resetRooftopSelection();
+      }
+      setError('');
+    },
+    [resetRooftopSelection]
+  );
 
   const requestCurrentLocation = useCallback(
     ({ silent = false } = {}) => {
@@ -135,7 +237,9 @@ const MapSelection = () => {
         (geoError) => {
           if (!silent) {
             const denied = geoError.code === geoError.PERMISSION_DENIED;
-            setError(denied ? 'Location permission was denied.' : 'Could not fetch your current location.');
+            setError(
+              denied ? 'Location permission was denied.' : 'Could not fetch your current location.'
+            );
           }
           setIsLocating(false);
         },
@@ -171,14 +275,17 @@ const MapSelection = () => {
   // Fetch Google Solar API Building Insights for selected rooftop coordinates
   useEffect(() => {
     window.clearTimeout(solarDebounceRef.current);
-    setGoogleSolarData(null);
 
-    if (!markerPosition || markerPosition.length < 2) return;
+    if (!markerPosition || markerPosition.length < 2) return undefined;
 
     solarDebounceRef.current = window.setTimeout(async () => {
+      setGoogleSolarData(null);
       setIsLoadingSolarData(true);
       try {
-        const insights = await googleSolarService.getBuildingInsights(markerPosition[0], markerPosition[1]);
+        const insights = await googleSolarService.getBuildingInsights(
+          markerPosition[0],
+          markerPosition[1]
+        );
         if (insights) {
           setGoogleSolarData(insights);
         }
@@ -210,6 +317,7 @@ const MapSelection = () => {
 
   /**
    * Filter Google Solar panels to ONLY those that fall strictly inside the user-drawn rooftop area
+   * and outside any marked obstacle zones
    */
   const panelsInDrawnArea = useMemo(() => {
     if (!googleSolarData?.solarPanels || !polygonCoordinates || polygonCoordinates.length < 3) {
@@ -217,167 +325,234 @@ const MapSelection = () => {
     }
     const filtered = googleSolarData.solarPanels.filter((panel) => {
       if (!panel.center) return false;
-      return isPointInPolygon([panel.center.latitude, panel.center.longitude], polygonCoordinates);
+      const pt = [panel.center.latitude, panel.center.longitude];
+      if (!isPointInPolygon(pt, polygonCoordinates)) return false;
+      if (obstacles.length > 0) {
+        for (const obs of obstacles) {
+          if (isPointInPolygon(pt, obs)) return false;
+        }
+      }
+      return true;
     });
 
-    // Sort by solar radiance / yearly energy output descending (Maximum Throughput first)
     filtered.sort((a, b) => (b.yearlyEnergyDcKwh || 0) - (a.yearlyEnergyDcKwh || 0));
     return filtered;
-  }, [googleSolarData, polygonCoordinates]);
+  }, [googleSolarData, polygonCoordinates, obstacles]);
 
-  // Keep slider bounded to the actual panel count of the drawn area
-  useEffect(() => {
-    if (panelsInDrawnArea.length > 0) {
-      setPanelCountSlider(panelsInDrawnArea.length);
-    }
-  }, [panelsInDrawnArea.length]);
+  const effectivePanelSlider = useMemo(() => {
+    if (panelsInDrawnArea.length === 0) return panelCountSlider;
+    return Math.min(panelCountSlider, panelsInDrawnArea.length);
+  }, [panelCountSlider, panelsInDrawnArea.length]);
 
   // Energy throughput of the selected modules on the drawn rooftop
   const activeThroughputKwh = useMemo(() => {
     if (panelsInDrawnArea.length === 0) return 0;
-    const active = panelsInDrawnArea.slice(0, panelCountSlider);
+    const active = panelsInDrawnArea.slice(0, effectivePanelSlider);
     return Math.round(active.reduce((acc, p) => acc + (p.yearlyEnergyDcKwh || 0), 0));
-  }, [panelsInDrawnArea, panelCountSlider]);
+  }, [panelsInDrawnArea, effectivePanelSlider]);
 
   /**
-   * Synchronizes the user-drawn rooftop and calculated analysis to ALL tabs in the sidebar:
-   * 1. Dashboard (/dashboard)
-   * 2. Analysis (/analysis)
-   * 3. Solar Potential (/solar-potential)
-   * 4. AI Panel Optimizer (/panel-optimizer)
-   * 5. History / Proposals / Reports
+   * Synchronizes the user-drawn rooftop and calculated analysis to ALL tabs in the sidebar
    */
-  const syncToAllTabs = useCallback(async (selectedArea, coordinates, solarInsights) => {
-    if (!selectedArea || selectedArea <= 0) return;
+  const syncToAllTabs = useCallback(
+    async (selectedArea, coordinates, solarInsights, currentObstacles = obstacles) => {
+      if (!selectedArea || selectedArea <= 0) return;
 
-    const baseResults = estimateSolarAnalysis(selectedArea);
-    let weather = weatherData;
-    let results = baseResults;
+      const baseResults = estimateSolarAnalysis(selectedArea);
+      const weather = weatherData;
+      const results = weather ? applyWeatherAdjustment(baseResults, weather) : baseResults;
 
-    if (weather) {
-      results = applyWeatherAdjustment(baseResults, weather);
-    }
-
-    const latestAnalysis = {
-      ...results,
-      location: markerLabel,
-      locationName: markerLabel,
-      address: markerLabel,
-      latitude: markerPosition[0],
-      longitude: markerPosition[1],
-      roofArea: selectedArea,
-      area: selectedArea,
-      usableArea: results.panels * 2.5,
-      systemSize: Number((results.panels * 0.4).toFixed(1)),
-      generatedAt: new Date().toISOString(),
-      googleSolarData: solarInsights ? {
-        maxPanels: solarInsights.maxArrayPanelsCount,
-        sunshineHours: solarInsights.maxSunshineHoursPerYear,
-        carbonOffset: solarInsights.carbonOffsetFactorKgPerMwh,
-        panelWattage: solarInsights.panelCapacityWatts,
-        quality: solarInsights.quality,
-      } : null,
-    };
-
-    const existingRooftop = getStoredRooftop();
-    const existingJob = existingRooftop?.model3dJob || (() => {
-      try {
-        return JSON.parse(localStorage.getItem('solarscope.model3dJob'));
-      } catch {
-        return null;
-      }
-    })();
-
-    const rooftopData = {
-      latitude: markerPosition[0],
-      longitude: markerPosition[1],
-      address: markerLabel,
-      location: markerLabel,
-      locationName: markerLabel,
-      polygonCoordinates: coordinates,
-      roofArea: selectedArea,
-      area: selectedArea,
-      googleSolarData: latestAnalysis.googleSolarData,
-      ...(existingJob ? { model3dJob: existingJob } : {}),
-    };
-
-    // Store in localStorage for instant access across tabs
-    localStorage.setItem('solarscope.rooftop', JSON.stringify(rooftopData));
-    if (existingJob) {
-      localStorage.setItem('solarscope.model3dJob', JSON.stringify(existingJob));
-    }
-    localStorage.setItem('latestAnalysis', JSON.stringify(latestAnalysis));
-    setAnalysisResults(results);
-
-    // Dispatch global events so any active page re-renders in real-time
-    window.dispatchEvent(new Event('storage'));
-    window.dispatchEvent(new CustomEvent('solarscope:analysis-updated', { detail: latestAnalysis }));
-
-    // Persist to backend database for History & Reports tabs
-    try {
-      const savedAnalysis = await analysisApiService.saveAnalysis({
+      const nextMetrics = calculatePolygonMetrics(coordinates, currentObstacles);
+      const latestAnalysis = {
+        ...results,
+        location: markerLabel,
         locationName: markerLabel,
+        address: markerLabel,
         latitude: markerPosition[0],
         longitude: markerPosition[1],
         roofArea: selectedArea,
-        estimatedPanels: results.panels,
-        monthlyGeneration: results.monthlyGeneration,
-        installationCost: results.installationCost,
-        roi: results.roi,
-        co2Reduction: results.co2Reduction,
-        usableArea: latestAnalysis.usableArea,
-        systemSize: latestAnalysis.systemSize,
-        yearlyGeneration: results.yearlyGeneration,
-        yearlySavings: results.yearlySavings,
-        paybackPeriod: results.paybackPeriod,
-      });
+        area: selectedArea,
+        grossArea: nextMetrics.grossAreaM2,
+        obstacleArea: nextMetrics.obstacleAreaM2,
+        obstacles: currentObstacles,
+        usableArea: results.panels * 2.5,
+        systemSize: Number((results.panels * 0.4).toFixed(1)),
+        generatedAt: new Date().toISOString(),
+        googleSolarData: solarInsights
+          ? {
+              maxPanels: solarInsights.maxArrayPanelsCount,
+              sunshineHours: solarInsights.maxSunshineHoursPerYear,
+              carbonOffset: solarInsights.carbonOffsetFactorKgPerMwh,
+              panelWattage: solarInsights.panelCapacityWatts,
+              quality: solarInsights.quality,
+            }
+          : null,
+      };
 
-      localStorage.setItem('latestAnalysis', JSON.stringify({ ...latestAnalysis, id: savedAnalysis.id }));
-      setSaveFeedback({ type: 'success', message: 'Rooftop outline saved! All sidebar tabs (Dashboard, Analysis, Solar Potential, and AI Optimizer) are now synchronized.' });
-    } catch (saveError) {
-      setSaveFeedback({ 
-        type: 'success', 
-        message: 'Rooftop outline saved locally & synced across all sidebar tabs!' 
-      });
-    }
-  }, [markerPosition, markerLabel, weatherData]);
+      const existingRooftop = getStoredRooftop();
+      const existingJob =
+        existingRooftop?.model3dJob ||
+        (() => {
+          try {
+            return JSON.parse(localStorage.getItem('solarscope.model3dJob'));
+          } catch {
+            return null;
+          }
+        })();
+
+      const rooftopData = {
+        latitude: markerPosition[0],
+        longitude: markerPosition[1],
+        address: markerLabel,
+        location: markerLabel,
+        locationName: markerLabel,
+        polygonCoordinates: coordinates,
+        obstacles: currentObstacles,
+        obstacleBufferMeters: 0.5,
+        roofArea: selectedArea,
+        area: selectedArea,
+        grossArea: nextMetrics.grossAreaM2,
+        obstacleArea: nextMetrics.obstacleAreaM2,
+        googleSolarData: latestAnalysis.googleSolarData,
+        ...(existingJob ? { model3dJob: existingJob } : {}),
+      };
+
+      localStorage.setItem('solarscope.rooftop', JSON.stringify(rooftopData));
+      if (existingJob) {
+        localStorage.setItem('solarscope.model3dJob', JSON.stringify(existingJob));
+      }
+      localStorage.setItem('latestAnalysis', JSON.stringify(latestAnalysis));
+      setAnalysisResults(results);
+
+      window.dispatchEvent(new Event('storage'));
+      window.dispatchEvent(
+        new CustomEvent('solarscope:analysis-updated', { detail: latestAnalysis })
+      );
+
+      try {
+        const savedAnalysis = await analysisApiService.saveAnalysis({
+          locationName: markerLabel,
+          latitude: markerPosition[0],
+          longitude: markerPosition[1],
+          roofArea: selectedArea,
+          estimatedPanels: results.panels,
+          monthlyGeneration: results.monthlyGeneration,
+          installationCost: results.installationCost,
+          roi: results.roi,
+          co2Reduction: results.co2Reduction,
+          usableArea: latestAnalysis.usableArea,
+          systemSize: latestAnalysis.systemSize,
+          yearlyGeneration: results.yearlyGeneration,
+          yearlySavings: results.yearlySavings,
+          paybackPeriod: results.paybackPeriod,
+        });
+
+        localStorage.setItem(
+          'latestAnalysis',
+          JSON.stringify({ ...latestAnalysis, id: savedAnalysis.id })
+        );
+        setSaveFeedback({
+          type: 'success',
+          message:
+            'Rooftop outline saved! All sidebar tabs (Dashboard, Analysis, Solar Potential, and AI Optimizer) are now synchronized.',
+        });
+      } catch {
+        setSaveFeedback({
+          type: 'success',
+          message: 'Rooftop outline saved locally & synced across all sidebar tabs!',
+        });
+      }
+    },
+    [markerPosition, markerLabel, weatherData, obstacles]
+  );
 
   // Manual point-and-click polygon completion
-  const handlePolygonChange = useCallback((coordinates) => {
-    setPolygonCoordinates(coordinates);
-    const calculatedArea = calculateRooftopArea(coordinates);
-    setArea(calculatedArea);
-    setIsDrawing(false);
+  const handlePolygonChange = useCallback(
+    (coordinates) => {
+      setPolygonCoordinates(coordinates);
+      const calculatedArea = calculateRooftopArea(coordinates, obstacles);
+      setArea(calculatedArea);
+      setIsDrawing(false);
+      setIsDrawingObstacle(false);
 
-    // Immediate sync across all tabs for the user's specific drawn rooftop area
-    syncToAllTabs(calculatedArea, coordinates, googleSolarData);
-  }, [googleSolarData, syncToAllTabs]);
+      if (coordinates.length >= 3 && calculatedArea > 0) {
+        syncToAllTabs(calculatedArea, coordinates, googleSolarData, obstacles);
+      } else if (coordinates.length >= 3) {
+        persistStoredObstacles(obstacles, coordinates);
+      }
+    },
+    [googleSolarData, syncToAllTabs, obstacles, persistStoredObstacles]
+  );
+
+  const handleObstacleComplete = useCallback(
+    (obstacleCoords) => {
+      if (!Array.isArray(obstacleCoords) || obstacleCoords.length < 3) return;
+      const nextObstacles = [...obstacles, obstacleCoords];
+      setObstacles(nextObstacles);
+      setIsDrawingObstacle(false);
+      const nextMetrics = persistStoredObstacles(nextObstacles, polygonCoordinates);
+      if (polygonCoordinates.length >= 3) {
+        setSaveFeedback({
+          type: 'success',
+          message: `Obstacle #${nextObstacles.length} excluded (−${nextMetrics.obstacleAreaM2.toLocaleString('en-IN')} m² total). Real usable rooftop area is now ${nextMetrics.areaM2.toLocaleString('en-IN')} m².`,
+        });
+      }
+    },
+    [obstacles, polygonCoordinates, persistStoredObstacles]
+  );
+
+  const handleRemoveObstacle = (indexToRemove) => {
+    const nextObstacles = obstacles.filter((_, idx) => idx !== indexToRemove);
+    setObstacles(nextObstacles);
+    const nextMetrics = persistStoredObstacles(nextObstacles, polygonCoordinates);
+    if (polygonCoordinates.length >= 3) {
+      setSaveFeedback({
+        type: 'success',
+        message:
+          nextObstacles.length > 0
+            ? `Obstacle removed. Real usable rooftop area updated to ${nextMetrics.areaM2.toLocaleString('en-IN')} m².`
+            : `All obstacles cleared. Full rooftop area restored (${nextMetrics.areaM2.toLocaleString('en-IN')} m²).`,
+      });
+    }
+  };
 
   // Click on map to drop pin or re-target installation site
-  const handleMapClick = useCallback(({ lat, lng }) => {
-    if (isDrawing) return;
-    const formattedPos = [lat, lng];
-    const pinLabel = `Site (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
-    updateLocation(formattedPos, pinLabel, null, false);
-  }, [isDrawing, updateLocation]);
+  const handleMapClick = useCallback(
+    ({ lat, lng }) => {
+      if (isDrawing || isDrawingObstacle) return;
+      const formattedPos = [lat, lng];
+      const pinLabel = `Site (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+      updateLocation(formattedPos, pinLabel, null, false);
+    },
+    [isDrawing, isDrawingObstacle, updateLocation]
+  );
 
   const handleRunAnalysis = async () => {
-    if (!area || polygonCoordinates.length < 3) {
-      setError('Please draw an outline around the rooftop section on the map to calculate its area and run analysis.');
+    if (polygonCoordinates.length < 3) {
+      setError(
+        'Please draw an outline around the rooftop section on the map to calculate its area and run analysis.'
+      );
+      return;
+    }
+
+    if (area <= 0) {
+      setError(
+        'Usable rooftop area is 0 m² after subtracting exclusion zones. Remove or shrink an obstacle zone to run solar analysis.'
+      );
       return;
     }
 
     setError('');
     setIsSavingAnalysis(true);
-    await syncToAllTabs(area, polygonCoordinates, googleSolarData);
+    await syncToAllTabs(area, polygonCoordinates, googleSolarData, obstacles);
     setIsSavingAnalysis(false);
   };
 
   const estimatedPanels = Math.floor(area / 2.5);
 
   const polygonMetrics = useMemo(() => {
-    return calculatePolygonMetrics(polygonCoordinates);
-  }, [polygonCoordinates]);
+    return calculatePolygonMetrics(polygonCoordinates, obstacles);
+  }, [polygonCoordinates, obstacles]);
 
   const googleFluxBounds = useMemo(() => {
     if (googleSolarData?.boundingBox) {
@@ -391,17 +566,92 @@ const MapSelection = () => {
     return null;
   }, [googleSolarData]);
 
+  const buildNavigationRooftopPayload = () => {
+    const existingRooftop = getStoredRooftop();
+    const existingJob =
+      existingRooftop?.model3dJob ||
+      (() => {
+        try {
+          return JSON.parse(localStorage.getItem('solarscope.model3dJob'));
+        } catch {
+          return null;
+        }
+      })();
+
+    const rooftopData = {
+      latitude: markerPosition[0],
+      longitude: markerPosition[1],
+      address: markerLabel,
+      location: markerLabel,
+      locationName: markerLabel,
+      polygonCoordinates,
+      obstacles,
+      obstacleBufferMeters: 0.5,
+      roofArea: area,
+      area,
+      grossArea: polygonMetrics.grossAreaM2,
+      obstacleArea: polygonMetrics.obstacleAreaM2,
+      googleSolarData,
+      ...(existingJob ? { model3dJob: existingJob } : {}),
+    };
+    localStorage.setItem('solarscope.rooftop', JSON.stringify(rooftopData));
+    if (existingJob) {
+      localStorage.setItem('solarscope.model3dJob', JSON.stringify(existingJob));
+    }
+    return rooftopData;
+  };
+
+  const hasBoundary = polygonCoordinates.length >= 3 && (polygonMetrics.grossAreaM2 > 0 || area > 0);
+
   return (
-    <div className="flex h-full flex-col space-y-6">
-      <div className="flex justify-between items-end">
+    <div className="flex h-full flex-col space-y-5">
+      {/* Page Header & Selection Status Strip */}
+      <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">{t('mapSelectionTitle')}</h1>
-          <p className="text-slate-500 mt-1">{t('mapSelectionSubtitle')}</p>
+          <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#172033] sm:text-3xl">
+            {t('mapSelectionTitle')}
+          </h1>
+          <p className="mt-1 text-sm text-[#64748B]">{t('mapSelectionSubtitle')}</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {isDrawing ? (
+            <span className="inline-flex items-center gap-2 rounded-full border border-[#F5A623]/40 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-800 shadow-sm">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-[#F5A623]" />
+              <span>Tracing Rooftop Boundary</span>
+            </span>
+          ) : isDrawingObstacle ? (
+            <span className="inline-flex items-center gap-2 rounded-full border border-rose-300 bg-rose-50 px-3.5 py-1.5 text-xs font-bold text-rose-700 shadow-sm">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+              <span>Tracing Obstacle Zone</span>
+            </span>
+          ) : hasBoundary ? (
+            <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200/80 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-700 shadow-sm tabular-nums">
+              <span className="h-2 w-2 rounded-full bg-[#10B981]" />
+              <span>
+                Boundary Active • {area.toLocaleString('en-IN')} m²
+                {polygonMetrics.obstacleAreaM2 > 0 ? ' net' : ''}
+              </span>
+              {obstacles.length > 0 && (
+                <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] text-rose-700">
+                  {obstacles.length} obstacle{obstacles.length > 1 ? 's' : ''} (−
+                  {polygonMetrics.obstacleAreaM2.toLocaleString('en-IN')} m²)
+                </span>
+              )}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#64748B] shadow-sm">
+              <span className="h-2 w-2 rounded-full bg-slate-300" />
+              <span>Awaiting Rooftop Outline</span>
+            </span>
+          )}
         </div>
       </div>
 
-      <Card className="grid flex-1 grid-cols-1 gap-6 p-6 xl:grid-cols-4">
-        <div className="col-span-1 flex flex-col space-y-5">
+      {/* Main Split Map Workspace */}
+      <Card className="grid flex-1 grid-cols-1 gap-6 overflow-hidden p-4 sm:p-6 xl:grid-cols-12">
+        {/* Left Control & Telemetry Column */}
+        <div className="flex flex-col space-y-5 xl:col-span-4 2xl:col-span-3">
           <SearchLocation
             query={query}
             onQueryChange={setQuery}
@@ -412,34 +662,42 @@ const MapSelection = () => {
             error={error}
           />
 
-          {/* Google Solar Photogrammetry Context Badge */}
+          {/* Google Solar Photogrammetry Context Card */}
           {isLoadingSolarData && (
-            <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-slate-100 text-slate-600 text-xs">
-              <Zap size={15} className="text-amber-500 animate-bounce" />
+            <div className="flex items-center gap-2.5 rounded-xl border border-amber-200/70 bg-amber-50/70 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+              <Zap size={15} className="shrink-0 animate-pulse text-[#F5A623]" />
               <span>{t('analyzingPhotogrammetry')}</span>
             </div>
           )}
 
           {googleSolarData && (
-            <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 space-y-2.5 text-xs shadow-sm">
-              <div className="flex items-center justify-between font-bold text-amber-900">
-                <span className="flex items-center gap-1.5">
-                  <Sun size={15} className="text-amber-600" />
+            <div className="relative overflow-hidden rounded-2xl border border-slate-800/80 bg-gradient-to-br from-[#0B1424] to-[#101E32] p-4 text-xs text-white shadow-md">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-display font-bold text-[#FFC857]">
+                  <Sun size={15} />
                   {t('climateProfile')}
                 </span>
-                <span className="text-[10px] bg-amber-200 text-amber-900 px-1.5 py-0.5 rounded font-mono font-semibold">
+                <span className="rounded-full border border-[#F5A623]/30 bg-[#F5A623]/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#FFC857]">
                   {googleSolarData.quality} {t('qualityLabel')}
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 text-slate-700">
-                <div className="bg-white/90 p-2 rounded-lg border border-amber-200/70">
-                  <span className="text-[10px] text-slate-500 block uppercase font-medium">{t('sunshinePerYear')}</span>
-                  <span className="font-extrabold text-sm text-slate-900">{Math.round(googleSolarData.maxSunshineHoursPerYear)}h</span>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="rounded-xl border border-white/10 bg-white/[0.05] p-2.5">
+                  <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                    {t('sunshinePerYear')}
+                  </span>
+                  <span className="mt-0.5 block font-display text-base font-extrabold text-white tabular-nums">
+                    {Math.round(googleSolarData.maxSunshineHoursPerYear)}h
+                  </span>
                 </div>
-                <div className="bg-white/90 p-2 rounded-lg border border-amber-200/70">
-                  <span className="text-[10px] text-slate-500 block uppercase font-medium">{t('standardModule')}</span>
-                  <span className="font-extrabold text-sm text-slate-900">{googleSolarData.panelCapacityWatts} W</span>
+                <div className="rounded-xl border border-white/10 bg-white/[0.05] p-2.5">
+                  <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                    {t('standardModule')}
+                  </span>
+                  <span className="mt-0.5 block font-display text-base font-extrabold text-[#10B981] tabular-nums">
+                    {googleSolarData.panelCapacityWatts} W
+                  </span>
                 </div>
               </div>
             </div>
@@ -447,15 +705,17 @@ const MapSelection = () => {
 
           <div className="h-px w-full bg-slate-100" />
 
-          {/* Rooftop Boundary Drawing & Measurement Section */}
-          <div className="space-y-4">
+          {/* Rooftop Boundary & Obstacle Drawing Section */}
+          <div className="space-y-3.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-800">{t('targetBoundary')}</h3>
-              {polygonCoordinates.length > 0 && (
+              <h3 className="font-display text-xs font-bold uppercase tracking-[0.12em] text-[#172033]">
+                {t('targetBoundary')}
+              </h3>
+              {(polygonCoordinates.length > 0 || obstacles.length > 0) && (
                 <button
                   type="button"
                   onClick={resetRooftopSelection}
-                  className="inline-flex items-center gap-1 text-xs text-red-500 hover:text-red-700 font-medium transition-colors cursor-pointer"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-50"
                 >
                   <Trash2 size={13} />
                   <span>{t('clearOutline')}</span>
@@ -465,143 +725,209 @@ const MapSelection = () => {
 
             <button
               type="button"
-              onClick={() => setIsDrawing((prev) => !prev)}
-              className={`flex w-full items-center justify-center space-x-2 rounded-xl py-3 font-semibold text-xs transition-all cursor-pointer ${
+              onClick={() => {
+                setIsDrawingObstacle(false);
+                setIsDrawing((prev) => !prev);
+              }}
+              className={`flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl py-3 text-xs font-bold transition-all ${
                 isDrawing
-                  ? 'border-2 border-blue-600 bg-blue-50 text-blue-700 shadow-lg ring-2 ring-blue-200 animate-pulse'
-                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 shadow-sm'
+                  ? 'border border-[#F5A623] bg-[#0B1424] text-[#FFC857] shadow-[0_12px_28px_-12px_rgba(245,166,35,0.55)] ring-4 ring-[#F5A623]/15'
+                  : 'border border-slate-200/90 bg-white text-[#172033] shadow-sm hover:border-[#F5A623]/60 hover:bg-[#F5F7FB]'
               }`}
             >
-              <Compass size={18} className={isDrawing ? 'animate-spin text-blue-600' : 'text-slate-600'} />
+              <Compass size={17} className={isDrawing ? 'text-[#FFC857]' : 'text-[#F5A623]'} />
               <span>{isDrawing ? t('drawingActive') : t('drawCustomBoundary')}</span>
             </button>
 
             {/* Active Drawn Rooftop Area Display */}
-            {polygonCoordinates.length >= 3 && area > 0 ? (
-              <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-blue-800 uppercase tracking-wider">{t('selectedRooftopArea')}</span>
-                  <span className="text-[10px] bg-blue-200 text-blue-900 px-2 py-0.5 rounded-full font-bold">{t('customArea')}</span>
+            {hasBoundary ? (
+              <div className="space-y-3 rounded-2xl border border-[#F5A623]/30 bg-gradient-to-br from-[#F5F7FB] to-white p-4 shadow-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display text-[11px] font-bold uppercase tracking-wider text-[#172033]">
+                    {t('selectedRooftopArea')}
+                  </span>
+                  <span className="rounded-full bg-[#0B1424] px-2.5 py-0.5 text-[10px] font-bold text-[#FFC857]">
+                    {polygonMetrics.obstacleAreaM2 > 0 ? 'Net Usable Area' : t('customArea')}
+                  </span>
                 </div>
-                <div className="flex items-baseline justify-between">
-                  <div className="flex items-baseline space-x-1">
-                    <span className="text-3xl font-extrabold text-blue-950">{area.toLocaleString('en-IN')}</span>
-                    <span className="font-semibold text-blue-700">m²</span>
-                  </div>
-                  {polygonMetrics.areaSqFt > 0 && (
-                    <span className="text-xs font-semibold text-slate-500">
-                      {polygonMetrics.areaSqFt.toLocaleString('en-IN')} sq ft
+
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="font-display text-3xl font-extrabold tracking-tight text-[#0B1424] tabular-nums">
+                      {area.toLocaleString('en-IN')}
                     </span>
-                  )}
+                    <span className="text-sm font-bold text-[#64748B]">m²</span>
+                  </div>
+                  <span className="text-xs font-semibold text-[#64748B] tabular-nums">
+                    {polygonMetrics.areaSqFt.toLocaleString('en-IN')} sq ft
+                  </span>
                 </div>
 
                 {polygonMetrics.dimensionsSummary !== '-' && (
-                  <div className="rounded-lg bg-blue-100/70 p-2.5 text-[11px] text-blue-900 space-y-1">
+                  <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-white p-3 text-[11px] text-[#172033]">
+                    {polygonMetrics.obstacleAreaM2 > 0 && (
+                      <>
+                        <div className="flex justify-between text-[10px] tabular-nums">
+                          <span className="text-[#64748B]">Gross Drawn Area:</span>
+                          <span className="font-mono font-semibold text-[#172033]">
+                            {polygonMetrics.grossAreaM2.toLocaleString('en-IN')} m²
+                          </span>
+                        </div>
+                        <div className="flex justify-between border-b border-slate-100 pb-1.5 text-[10px] tabular-nums">
+                          <span className="font-semibold text-rose-600">Excluded Obstacles:</span>
+                          <span className="font-mono font-bold text-rose-600">
+                            −{polygonMetrics.obstacleAreaM2.toLocaleString('en-IN')} m²
+                          </span>
+                        </div>
+                      </>
+                    )}
                     <div className="flex justify-between font-bold">
-                      <span>{t('physicalDimensions')}</span>
-                      <span className="font-mono text-blue-950">{polygonMetrics.dimensionsSummary}</span>
+                      <span className="text-[#64748B]">{t('physicalDimensions')}</span>
+                      <span className="font-mono text-[#0B1424]">{polygonMetrics.dimensionsSummary}</span>
                     </div>
-                    <div className="flex justify-between text-blue-800 text-[10px]">
-                      <span>{t('perimeter')}</span>
-                      <span className="font-mono">{polygonMetrics.perimeterMeters} m</span>
+                    <div className="flex justify-between text-[10px]">
+                      <span className="text-[#64748B]">{t('perimeter')}</span>
+                      <span className="font-mono font-semibold text-[#172033]">
+                        {polygonMetrics.perimeterMeters} m
+                      </span>
                     </div>
                     {polygonMetrics.sideLengths.length > 0 && (
-                      <div className="text-[10px] text-blue-700 border-t border-blue-200/60 pt-1 flex flex-wrap gap-x-2">
+                      <div className="flex flex-wrap gap-x-2 border-t border-slate-100 pt-1.5 text-[10px] text-[#64748B]">
                         <span>{t('sides')}</span>
-                        <span className="font-mono">{polygonMetrics.sideLengths.map((s) => `${s}m`).join(' × ')}</span>
+                        <span className="font-mono text-[#172033]">
+                          {polygonMetrics.sideLengths.map((s) => `${s}m`).join(' × ')}
+                        </span>
                       </div>
                     )}
                   </div>
                 )}
 
-                <p className="text-xs text-blue-700">
-                  {t('fitsApproxPanels')} <strong className="text-blue-950">{estimatedPanels}</strong> {t('standardPanels')}
-                  {panelsInDrawnArea.length > 0 && ` (${panelsInDrawnArea.length} Google Solar modules in bounds)`}.
+                <p className="text-xs text-[#64748B]">
+                  {t('fitsApproxPanels')}{' '}
+                  <strong className="font-bold text-[#172033] tabular-nums">{estimatedPanels}</strong>{' '}
+                  {t('standardPanels')}
+                  {panelsInDrawnArea.length > 0 &&
+                    ` (${panelsInDrawnArea.length} Google Solar modules in bounds)`}
+                  .
                 </p>
 
                 {/* Show Panels on Roof Toggle inside drawn perimeter */}
                 {panelsInDrawnArea.length > 0 && (
-                  <div className="pt-2 border-t border-blue-200/60 space-y-2">
-                    <div className="flex items-center justify-between text-slate-700">
-                      <span className="font-medium text-[11px]">{t('showPanelsInsideRooftop')}</span>
+                  <div className="space-y-2.5 border-t border-slate-200/80 pt-3">
+                    <label className="flex cursor-pointer items-center justify-between text-[#172033]">
+                      <span className="text-[11px] font-semibold">{t('showPanelsInsideRooftop')}</span>
                       <input
                         type="checkbox"
                         checked={showSolarPanels}
                         onChange={(e) => setShowSolarPanels(e.target.checked)}
-                        className="rounded text-blue-600 focus:ring-blue-500 h-4 w-4 cursor-pointer"
+                        className="h-4 w-4 cursor-pointer rounded accent-[#F5A623]"
                       />
-                    </div>
+                    </label>
 
                     {showSolarPanels && (
-                      <div className="space-y-1.5 pt-1">
-                        <div className="flex items-center justify-between text-[11px] text-slate-700">
+                      <div className="space-y-2 pt-0.5">
+                        <div className="flex items-center justify-between text-[11px] text-[#64748B]">
                           <span>{t('activeModulesInArea')}</span>
-                          <span className="font-extrabold text-blue-800">{panelCountSlider} / {panelsInDrawnArea.length}</span>
+                          <span className="font-display font-extrabold text-[#0B1424] tabular-nums">
+                            {effectivePanelSlider} / {panelsInDrawnArea.length}
+                          </span>
                         </div>
                         <input
                           type="range"
                           min="1"
                           max={panelsInDrawnArea.length}
-                          value={panelCountSlider}
+                          value={effectivePanelSlider}
                           onChange={(e) => setPanelCountSlider(Number(e.target.value))}
-                          className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                          className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-[#F5A623]"
                         />
-                        <div className="flex items-center justify-between text-[10px] bg-white p-2 rounded-lg border border-blue-200/70 text-slate-700 font-medium shadow-2xs">
-                          <span>{t('solarYield')} <strong className="text-blue-900 font-bold">{activeThroughputKwh.toLocaleString('en-IN')} kWh/yr</strong></span>
-                          <span className="text-emerald-700 font-bold bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">{t('maxRadianceFirst')}</span>
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white p-2.5 text-[11px] font-medium text-[#172033]">
+                          <span>
+                            {t('solarYield')}{' '}
+                            <strong className="font-display font-bold text-[#0B1424] tabular-nums">
+                              {activeThroughputKwh.toLocaleString('en-IN')} kWh/yr
+                            </strong>
+                          </span>
+                          <span className="shrink-0 rounded-md border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-[#10B981]">
+                            {t('maxRadianceFirst')}
+                          </span>
                         </div>
                       </div>
                     )}
                   </div>
                 )}
+
+                {/* Obstacle Exclusion Zone Controls */}
+                <div className="space-y-2 border-t border-slate-200/80 pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                      Exclusion Zones ({obstacles.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsDrawing(false);
+                        setIsDrawingObstacle((prev) => !prev);
+                      }}
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                        isDrawingObstacle
+                          ? 'bg-rose-500 text-white shadow-sm'
+                          : 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      }`}
+                    >
+                      <ShieldAlert size={12} />
+                      <span>{isDrawingObstacle ? 'Drawing Obstacle...' : 'Mark Obstacle'}</span>
+                    </button>
+                  </div>
+
+                  {obstacles.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {obstacles.map((obs, idx) => {
+                        const obsArea = calculatePolygonMetrics(obs).grossAreaM2;
+                        return (
+                          <span
+                            key={`obs-chip-${idx}`}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700 tabular-nums"
+                          >
+                            <span>
+                              Obstacle #{idx + 1} · {obsArea.toLocaleString('en-IN')} m²
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveObstacle(idx)}
+                              className="rounded-full p-0.5 text-rose-500 hover:bg-rose-200/60 hover:text-rose-800"
+                              aria-label={`Remove obstacle ${idx + 1}`}
+                            >
+                              <X size={11} />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4 text-center text-xs text-slate-500 space-y-1">
-                <p className="font-semibold text-slate-700">{t('noBoundarySelected')}</p>
-                <p>{t('noBoundaryHint')}</p>
+              <div className="space-y-1.5 rounded-2xl border border-dashed border-slate-300 bg-[#F5F7FB] p-4 text-center text-xs text-[#64748B]">
+                <p className="font-display font-bold text-[#172033]">{t('noBoundarySelected')}</p>
+                <p className="leading-relaxed">{t('noBoundaryHint')}</p>
               </div>
             )}
           </div>
 
           <div className="flex-1" />
 
-          {/* Action & Navigation Buttons (Linked directly to other tabs) */}
-          <div className="space-y-2 mt-4">
-            {/* Primary CTA: AI Panel Optimizer */}
+          {/* Action & Navigation Buttons */}
+          <div className="mt-2 space-y-2.5">
             <button
               type="button"
-              disabled={!area || polygonCoordinates.length < 3}
+              disabled={!hasBoundary || area <= 0}
               onClick={() => {
-                const existingRooftop = getStoredRooftop();
-                const existingJob = existingRooftop?.model3dJob || (() => {
-                  try {
-                    return JSON.parse(localStorage.getItem('solarscope.model3dJob'));
-                  } catch {
-                    return null;
-                  }
-                })();
-
-                const rooftopData = {
-                  latitude: markerPosition[0],
-                  longitude: markerPosition[1],
-                  address: markerLabel,
-                  location: markerLabel,
-                  locationName: markerLabel,
-                  polygonCoordinates,
-                  roofArea: area,
-                  area: area,
-                  googleSolarData,
-                  ...(existingJob ? { model3dJob: existingJob } : {}),
-                };
-                localStorage.setItem('solarscope.rooftop', JSON.stringify(rooftopData));
-                if (existingJob) {
-                  localStorage.setItem('solarscope.model3dJob', JSON.stringify(existingJob));
-                }
+                const rooftopData = buildNavigationRooftopPayload();
                 navigate('/panel-optimizer', { state: { rooftop: rooftopData } });
               }}
-              className="group flex w-full items-center justify-center space-x-2 rounded-xl bg-blue-600 hover:bg-blue-700 py-3.5 font-bold text-white shadow-md shadow-blue-500/25 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="group flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F5A623] to-[#FFC857] py-3.5 text-sm font-bold text-[#0B1424] shadow-[0_14px_30px_-12px_rgba(245,166,35,0.65)] transition-all hover:-translate-y-0.5 hover:shadow-[0_18px_36px_-12px_rgba(245,166,35,0.8)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0"
             >
-              <Cpu size={18} />
+              <Cpu size={17} />
               <span>{t('aiPanelOptimizerBtn')}</span>
               <ArrowRight size={16} className="transition-transform group-hover:translate-x-1" />
             </button>
@@ -609,62 +935,43 @@ const MapSelection = () => {
             <button
               type="button"
               onClick={handleRunAnalysis}
-              disabled={isSavingAnalysis || !area || polygonCoordinates.length < 3}
-              className="group flex w-full items-center justify-center space-x-2 rounded-xl bg-slate-900 py-3 font-semibold text-xs text-white shadow-md transition-all hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              disabled={isSavingAnalysis || !hasBoundary || area <= 0}
+              className="group flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#0B1424] py-3 text-xs font-bold text-white shadow-sm transition-all hover:bg-[#101E32] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span>{isSavingAnalysis ? t('syncingAnalysis') : t('saveSyncAnalysisBtn')}</span>
-              <Layers size={16} className="transition-transform group-hover:translate-x-1" />
+              <Layers size={15} className="text-[#FFC857] transition-transform group-hover:translate-x-0.5" />
             </button>
 
             <button
               type="button"
-              disabled={!area || polygonCoordinates.length < 3}
+              disabled={!hasBoundary || area <= 0}
               onClick={() => {
-                const existingRooftop = getStoredRooftop();
-                const existingJob = existingRooftop?.model3dJob || (() => {
-                  try {
-                    return JSON.parse(localStorage.getItem('solarscope.model3dJob'));
-                  } catch {
-                    return null;
-                  }
-                })();
-
-                const rooftopData = {
-                  latitude: markerPosition[0],
-                  longitude: markerPosition[1],
-                  address: markerLabel,
-                  location: markerLabel,
-                  locationName: markerLabel,
-                  polygonCoordinates,
-                  roofArea: area,
-                  area: area,
-                  googleSolarData,
-                  ...(existingJob ? { model3dJob: existingJob } : {}),
-                };
-                localStorage.setItem('solarscope.rooftop', JSON.stringify(rooftopData));
-                if (existingJob) {
-                  localStorage.setItem('solarscope.model3dJob', JSON.stringify(existingJob));
-                }
+                const rooftopData = buildNavigationRooftopPayload();
                 navigate('/solar-potential', { state: { rooftop: rooftopData } });
               }}
-              className="group flex w-full items-center justify-center space-x-2 rounded-xl bg-amber-500 hover:bg-amber-600 py-3 font-semibold text-xs text-white shadow-md shadow-amber-500/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="group flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#10B981]/35 bg-emerald-50/80 py-3 text-xs font-bold text-emerald-800 transition-all hover:border-[#10B981] hover:bg-emerald-100/70 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <Sun size={16} />
+              <Sun size={15} className="text-[#10B981]" />
               <span>{t('assessSolarBtn')}</span>
-              <ArrowRight size={15} className="transition-transform group-hover:translate-x-1" />
+              <ArrowRight size={14} className="transition-transform group-hover:translate-x-1" />
             </button>
           </div>
         </div>
 
         {/* Google Satellite Map Canvas */}
-        <div className="relative col-span-1 h-full min-h-[600px] overflow-hidden rounded-2xl border border-slate-200 shadow-inner xl:col-span-3">
+        <div className="relative h-full min-h-[480px] overflow-hidden rounded-2xl border border-slate-200/90 bg-[#0B1424] shadow-inner sm:min-h-[560px] xl:col-span-8 xl:min-h-[680px] 2xl:col-span-9">
           <GoogleSolarMap
             center={center}
             bounds={locationBounds}
             markerPosition={markerPosition}
             markerLabel={markerLabel}
+            showLocationBadge={true}
             polygonCoordinates={polygonCoordinates}
             onPolygonChange={handlePolygonChange}
+            obstacles={obstacles}
+            isDrawingObstacle={isDrawingObstacle}
+            onObstacleComplete={handleObstacleComplete}
+            onCancelObstacleDrawing={() => setIsDrawingObstacle(false)}
             onMapClick={handleMapClick}
             isDrawingEnabled={isDrawing}
             onCancelDrawing={() => setIsDrawing(false)}
@@ -673,20 +980,15 @@ const MapSelection = () => {
             panelHeightMeters={googleSolarData?.panelHeightMeters || 1.879}
             panelWidthMeters={googleSolarData?.panelWidthMeters || 1.045}
             showSolarPanels={showSolarPanels}
-            panelLimit={panelCountSlider}
+            panelLimit={effectivePanelSlider}
             fluxBounds={googleFluxBounds}
           />
-
-          <div className="absolute left-4 top-4 z-[30] flex max-w-[calc(100%-2rem)] items-center space-x-2 rounded-xl border border-slate-200 bg-white/95 px-4 py-2 text-sm font-semibold text-slate-800 shadow-md backdrop-blur-md">
-            <MapPin size={16} className="shrink-0 text-primary-500" />
-            <span className="truncate">{markerLabel}</span>
-          </div>
         </div>
       </Card>
 
       {saveFeedback && (
-        <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800 flex items-center gap-2 shadow-sm">
-          <CheckCircle2 size={18} className="text-green-600 shrink-0" />
+        <div className="flex items-center gap-2.5 rounded-2xl border border-emerald-200/90 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800 shadow-sm">
+          <CheckCircle2 size={18} className="shrink-0 text-[#10B981]" />
           <span>{saveFeedback.message}</span>
         </div>
       )}

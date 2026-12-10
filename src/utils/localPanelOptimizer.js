@@ -1,4 +1,5 @@
 import { isPointInPolygon } from './geoUtils';
+import { calculatePolygonMetrics } from '../services/solarAnalysisService';
 
 const EARTH_RADIUS = 6371000.0;
 
@@ -69,7 +70,13 @@ export const generateLocalOptimizedLayouts = (polygonGps, dimensions = {}, annua
   const centerLng = sumLng / polygonGps.length;
 
   const polygonMetric = polygonGps.map((pt) => gpsToMetric(pt[0], pt[1], centerLat, centerLng));
-  const roofAreaM2 = calculatePolygonArea(polygonMetric);
+  const grossRoofAreaM2 = calculatePolygonArea(polygonMetric);
+  const netMetrics = calculatePolygonMetrics(polygonGps, obstaclesGps);
+  const obstacleAreaM2 = netMetrics.obstacleAreaM2 || 0;
+  const roofAreaM2 =
+    obstacleAreaM2 > 0
+      ? Math.max(0, grossRoofAreaM2 - obstacleAreaM2)
+      : grossRoofAreaM2;
   const dominantAngle = findDominantEdgeAngle(polygonMetric);
 
   const placePanels = (w, l, margin, gapX, gapY, walkways) => {
@@ -87,23 +94,31 @@ export const generateLocalOptimizedLayouts = (polygonGps, dimensions = {}, annua
     });
 
     const placements = [];
-    const stepX = w + gapX;
-    const stepY = l + gapY;
+    const baseStepX = w + gapX;
+    const baseStepY = l + gapY;
+    // Crash guard for multi-kilometer extreme polygons so client fallback never freezes the browser tab
+    const MAX_FALLBACK_CELLS = 2500;
+    const spanX = Math.max(0, maxX - minX - margin * 2);
+    const spanY = Math.max(0, maxY - minY - margin * 2);
+    const estCells = (spanX / baseStepX) * (spanY / baseStepY);
+    const stride = estCells > MAX_FALLBACK_CELLS ? Math.sqrt(estCells / MAX_FALLBACK_CELLS) : 1;
+    const stepX = baseStepX * stride;
+    const stepY = baseStepY * stride;
     const cosBack = Math.cos(dominantAngle);
     const sinBack = Math.sin(dominantAngle);
 
     let rowIndex = 0;
-    for (let y = minY + margin; y + l <= maxY - margin; y += stepY) {
+    for (let y = minY + margin; y + l <= maxY - margin && placements.length < MAX_FALLBACK_CELLS; y += stepY) {
       rowIndex++;
       if (walkways && rowIndex % 3 === 0) {
-        y += 0.8;
+        y += 0.8 * stride;
         if (y + l > maxY - margin) break;
       }
       let colIndex = 0;
-      for (let x = minX + margin; x + w <= maxX - margin; x += stepX) {
+      for (let x = minX + margin; x + w <= maxX - margin && placements.length < MAX_FALLBACK_CELLS; x += stepX) {
         colIndex++;
         if (walkways && colIndex % 5 === 0) {
-          x += 0.6;
+          x += 0.6 * stride;
           if (x + w > maxX - margin) break;
         }
 

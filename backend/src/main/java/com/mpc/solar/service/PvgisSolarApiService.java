@@ -82,15 +82,23 @@ public class PvgisSolarApiService {
         private final double peakSunHours; // Equivalent to peak sun hours/day
         private final double annualEnergyPerKwp; // E_y
         private final List<PvgisMonthlyData> monthlyData;
+        private final boolean live;
 
         public PvgisSolarResult(double annualIrradianceKwhM2, double dailyIrradianceAvgKwhM2,
                                 double peakSunHours, double annualEnergyPerKwp,
                                 List<PvgisMonthlyData> monthlyData) {
+            this(annualIrradianceKwhM2, dailyIrradianceAvgKwhM2, peakSunHours, annualEnergyPerKwp, monthlyData, true);
+        }
+
+        public PvgisSolarResult(double annualIrradianceKwhM2, double dailyIrradianceAvgKwhM2,
+                                double peakSunHours, double annualEnergyPerKwp,
+                                List<PvgisMonthlyData> monthlyData, boolean live) {
             this.annualIrradianceKwhM2 = annualIrradianceKwhM2;
             this.dailyIrradianceAvgKwhM2 = dailyIrradianceAvgKwhM2;
             this.peakSunHours = peakSunHours;
             this.annualEnergyPerKwp = annualEnergyPerKwp;
             this.monthlyData = monthlyData;
+            this.live = live;
         }
 
         public double getAnnualIrradianceKwhM2() {
@@ -111,6 +119,10 @@ public class PvgisSolarApiService {
 
         public List<PvgisMonthlyData> getMonthlyData() {
             return monthlyData;
+        }
+
+        public boolean isLive() {
+            return live;
         }
     }
 
@@ -209,7 +221,7 @@ public class PvgisSolarApiService {
         double energyPerKwp = baseIrradiance * 0.76;
 
         List<PvgisMonthlyData> monthly = generateDefaultMonthlyProfile(baseIrradiance);
-        return new PvgisSolarResult(baseIrradiance, dailyIrradiance, peakSunHours, energyPerKwp, monthly);
+        return new PvgisSolarResult(baseIrradiance, dailyIrradiance, peakSunHours, energyPerKwp, monthly, false);
     }
 
     private List<PvgisMonthlyData> generateDefaultMonthlyProfile(double annualIrradiance) {

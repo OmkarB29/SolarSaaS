@@ -89,12 +89,13 @@ export const reportApiService = {
     }
   },
 
-  async resendEmail(id, language = null) {
+  async resendEmail(id, language = null, emailPayload = null) {
     const currentLang = language || localStorage.getItem('solarscope.language') || 'en';
     const url = apiUrl(`/api/reports/${id}/resend-email?lang=${encodeURIComponent(currentLang)}`);
     const response = await fetch(url, {
       method: 'POST',
       headers: getAuthHeaders(),
+      ...(emailPayload ? { body: JSON.stringify({ lang: currentLang, ...emailPayload }) } : {}),
     });
 
     if (!response.ok) {

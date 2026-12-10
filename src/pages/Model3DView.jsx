@@ -31,6 +31,7 @@ import { apiUrl } from '../services/apiConfig';
 import Model3DCanvas from '../components/scene3d/Model3DCanvas';
 import { model3dService } from '../services/model3dService';
 import { authService } from '../services/authService';
+import { calculatePolygonMetrics } from '../services/solarAnalysisService';
 
 // Default initial coordinates: Vidhana Soudha, Bengaluru
 const DEFAULT_CENTER = { lat: 12.9797, lng: 77.5907 };
@@ -434,21 +435,9 @@ export default function Model3DView() {
     try {
       const closedRoof = [...roofVertices, roofVertices[0]].map(([lat, lng]) => [lng, lat]);
       const roofPoly = turf.polygon([closedRoof]);
-      const grossArea = turf.area(roofPoly);
-
-      // Subtract obstacle areas
-      let totalObstacleArea = 0;
-      for (const obs of obstacles) {
-        if (obs.length >= 3) {
-          const closedObs = [...obs, obs[0]].map(([lat, lng]) => [lng, lat]);
-          const obsPoly = turf.polygon([closedObs]);
-          totalObstacleArea += turf.area(obsPoly);
-        }
-      }
-
-      const netUsableArea = Math.max(0, grossArea - totalObstacleArea);
-      const line = turf.polygonToLine(roofPoly);
-      const perimeter = turf.length(line, { units: 'meters' });
+      const metrics = calculatePolygonMetrics(roofVertices, obstacles);
+      const grossArea = metrics.grossAreaM2;
+      const netUsableArea = metrics.netAreaM2;
       const rect = calculateMinRotatedRectangle(roofPoly);
 
       // Estimated panels (~2.0 m² per commercial/residential tier 1 panel)
@@ -457,7 +446,7 @@ export default function Model3DView() {
       return {
         grossAreaM2: Math.round(grossArea * 10) / 10,
         netUsableAreaM2: Math.round(netUsableArea * 10) / 10,
-        perimeterMeters: Math.round(perimeter * 10) / 10,
+        perimeterMeters: metrics.perimeterMeters,
         minRotatedRect: rect,
         estimatedPanels: estPanels,
       };
@@ -513,8 +502,10 @@ export default function Model3DView() {
   // 3D GOOGLE MAP INITIALIZATION (Photorealistic 3D Maps / maps3d)
   // ─────────────────────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!mapsLoaded || !use3DMode || !map3dContainerRef.current) return;
+    const container = map3dContainerRef.current;
+    if (!mapsLoaded || !use3DMode || mainViewMode !== 'map' || !container) return;
 
+    let cancelled = false;
     let mapElement = null;
 
     const init3DMap = async () => {
@@ -522,8 +513,8 @@ export default function Model3DView() {
         const { Map3DElement, Polygon3DElement, Marker3DInteractiveElement, AltitudeMode } =
           await window.google.maps.importLibrary('maps3d');
 
-        if (!map3dContainerRef.current) return;
-        map3dContainerRef.current.innerHTML = '';
+        if (cancelled || !container) return;
+        container.innerHTML = '';
 
         mapElement = new Map3DElement({
           center: { lat: center.lat, lng: center.lng, altitude: 120 },
@@ -542,7 +533,7 @@ export default function Model3DView() {
           }
         });
 
-        map3dContainerRef.current.appendChild(mapElement);
+        container.appendChild(mapElement);
         map3dInstanceRef.current = mapElement;
 
         // Render roof polygon if vertices exist
@@ -605,11 +596,18 @@ export default function Model3DView() {
     init3DMap();
 
     return () => {
-      if (mapElement && map3dContainerRef.current) {
-        map3dContainerRef.current.innerHTML = '';
+      cancelled = true;
+      if (mapElement) {
+        try {
+          mapElement.remove();
+        } catch {}
       }
+      if (container) {
+        container.innerHTML = '';
+      }
+      map3dInstanceRef.current = null;
     };
-  }, [mapsLoaded, use3DMode, center, roofVertices, isRoofClosed, obstacles, activeObstacleVertices, handleMapVertexClick]);
+  }, [mapsLoaded, use3DMode, mainViewMode, center, roofVertices, isRoofClosed, obstacles, activeObstacleVertices, handleMapVertexClick]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // 2D GOOGLE SATELLITE FALLBACK INITIALIZATION
@@ -830,32 +828,40 @@ export default function Model3DView() {
     }
   };
 
+  // Sync 2D Map / cleanup 3D Map when toggling between Site Map and 3D Studio
+  useEffect(() => {
+    if (mainViewMode === 'studio' && map3dContainerRef.current) {
+      map3dContainerRef.current.innerHTML = '';
+      map3dInstanceRef.current = null;
+    }
+  }, [mainViewMode]);
+
   return (
-    <div className="flex flex-col h-[calc(100vh-4rem)] bg-slate-950 text-slate-100 overflow-hidden">
+    <div className="flex flex-col min-h-[calc(100vh-8rem)] lg:h-[calc(100vh-8rem)] bg-[#0B1424] text-slate-100 rounded-2xl border border-slate-800/90 shadow-xl lg:overflow-hidden">
       {/* ─── TOP ACTION BAR & ADDRESS SEARCH ─── */}
-      <div className="bg-slate-900 border-b border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0 z-20">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 px-3 py-1.5 rounded-lg text-white font-bold text-xs shadow-md">
-            <Box size={16} />
+      <div className="bg-[#101E32] border-b border-slate-800/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0 z-20">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2 bg-gradient-to-r from-[#F5A623] to-[#FFC857] px-3 py-1.5 rounded-lg text-[#0B1424] font-bold text-xs shadow-md shadow-amber-500/15 shrink-0">
+            <Box size={15} />
             <span>3D Rooftop CAD Studio</span>
           </div>
 
-          <span className="text-xs text-slate-400 hidden sm:inline truncate max-w-xs" title={addressLabel}>
+          <span className="text-xs text-slate-400 hidden xl:inline truncate max-w-xs" title={addressLabel}>
             {addressLabel}
           </span>
         </div>
 
         {/* Address Search & Geolocation */}
-        <div className="flex items-center gap-2 flex-1 max-w-md">
+        <div className="flex items-center gap-2 flex-1 min-w-[220px] max-w-md">
           <form onSubmit={handleSearchAddress} className="relative flex-1">
             <input
               type="text"
               placeholder="Search address or GPS (e.g. 12.9797, 77.5907)..."
               value={addressQuery}
               onChange={(e) => setAddressQuery(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+              className="w-full bg-[#0B1424] border border-slate-700/80 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#F5A623] transition"
             />
-            <Search size={14} className="absolute left-2.5 top-2 text-slate-500" />
+            <Search size={14} className="absolute left-2.5 top-2 text-slate-400" />
           </form>
 
           <button
@@ -863,32 +869,56 @@ export default function Model3DView() {
             onClick={handleGetCurrentLocation}
             disabled={isLocating}
             title="Use current GPS location"
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition cursor-pointer"
+            className="p-1.5 rounded-lg bg-[#0B1424] hover:bg-slate-800 text-slate-300 hover:text-[#FFC857] border border-slate-700/80 transition cursor-pointer"
           >
-            {isLocating ? <Loader2 size={14} className="animate-spin text-blue-400" /> : <Crosshair size={14} />}
+            {isLocating ? <Loader2 size={14} className="animate-spin text-[#F5A623]" /> : <Crosshair size={14} />}
           </button>
         </div>
 
-        {/* Mode Switch: 3D vs 2D Fallback */}
-        <div className="flex items-center gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800 text-2xs font-semibold">
-          <button
-            type="button"
-            onClick={() => setUse3DMode(true)}
-            className={`px-2.5 py-1 rounded cursor-pointer transition ${
-              use3DMode ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Photorealistic 3D
-          </button>
-          <button
-            type="button"
-            onClick={() => setUse3DMode(false)}
-            className={`px-2.5 py-1 rounded cursor-pointer transition ${
-              !use3DMode ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            2D Satellite Fallback
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Primary Workspace Toggle: Site Map vs 3D CAD Studio */}
+          <div className="flex items-center gap-1 bg-[#0B1424] p-1 rounded-lg border border-slate-800 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setMainViewMode('map')}
+              className={`px-2.5 py-1 rounded cursor-pointer transition ${
+                mainViewMode === 'map' ? 'bg-[#F5A623] text-[#0B1424] shadow font-bold' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Site Map
+            </button>
+            <button
+              type="button"
+              onClick={() => setMainViewMode('studio')}
+              className={`px-2.5 py-1 rounded cursor-pointer transition ${
+                mainViewMode === 'studio' ? 'bg-[#F5A623] text-[#0B1424] shadow font-bold' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              3D Studio
+            </button>
+          </div>
+
+          {/* Map Mode Switch: Photorealistic 3D vs 2D Satellite Fallback */}
+          <div className="flex items-center gap-1 bg-[#0B1424] p-1 rounded-lg border border-slate-800 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setUse3DMode(true)}
+              className={`px-2.5 py-1 rounded cursor-pointer transition ${
+                use3DMode ? 'bg-[#101E32] text-[#FFC857] border border-[#F5A623]/40 shadow' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Photorealistic 3D
+            </button>
+            <button
+              type="button"
+              onClick={() => setUse3DMode(false)}
+              className={`px-2.5 py-1 rounded cursor-pointer transition ${
+                !use3DMode ? 'bg-[#101E32] text-[#FFC857] border border-[#F5A623]/40 shadow' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              2D Satellite Fallback
+            </button>
+          </div>
         </div>
       </div>
 
@@ -896,7 +926,7 @@ export default function Model3DView() {
       {!use3DMode && (
         <div className="bg-amber-950/80 border-b border-amber-800/80 px-4 py-1.5 flex items-center justify-between text-xs text-amber-200 z-10">
           <div className="flex items-center gap-2">
-            <AlertTriangle size={15} className="text-amber-400 shrink-0" />
+            <AlertTriangle size={15} className="text-[#FFC857] shrink-0" />
             <span>
               {map3DError
                 ? `3D Map unavailable (${map3DError}). Running in 2D Satellite Mode.`
@@ -906,164 +936,164 @@ export default function Model3DView() {
           <button
             type="button"
             onClick={() => setUse3DMode(true)}
-            className="underline text-amber-300 hover:text-white text-2xs cursor-pointer ml-3"
+            className="underline text-[#FFC857] hover:text-white text-[11px] cursor-pointer ml-3 shrink-0"
           >
             Try 3D View Again
           </button>
         </div>
       )}
 
-      {/* ─── MAIN WORKSPACE: MAP CANVAS + CAD SIDEBAR ─── */}
-      <div className="flex-1 flex flex-col lg:flex-row relative overflow-hidden">
+      {/* ─── MAIN WORKSPACE: MAP / STUDIO CANVAS + CAD SIDEBAR ─── */}
+      <div className="flex-1 min-w-0 flex flex-col lg:flex-row relative lg:overflow-hidden">
         {/* Left Viewport: 3D Model Studio or Interactive Map */}
-        <div className="flex-1 relative bg-slate-950 flex flex-col">
+        <div className="flex-1 min-w-0 min-h-[420px] lg:min-h-0 relative bg-[#0B1424] flex flex-col">
           {mainViewMode === 'studio' ? (
-            <div className="w-full h-full p-2 flex flex-col">
+            <div key="studio-view" className="w-full h-full min-w-0 p-2.5 flex flex-col">
               <Model3DCanvas
                 job={activeJob}
                 polygonCoordinates={roofVertices}
                 obstacles={obstacles}
                 minRotatedRect={liveMetrics.minRotatedRect}
-                canvasHeight="h-full flex-1 min-h-[500px]"
+                canvasHeight="h-[500px] lg:h-full lg:flex-1 lg:min-h-[480px]"
                 className="w-full h-full"
               />
             </div>
           ) : (
-            <>
+            <div key="map-view" className="relative w-full h-full min-w-0 flex-1">
               {/* 3D Map Container */}
               <div
                 ref={map3dContainerRef}
-                className={`w-full h-full ${use3DMode ? 'block' : 'hidden'}`}
+                className={`w-full h-full min-h-[420px] ${mainViewMode === 'map' && use3DMode ? 'block' : 'hidden'}`}
               />
 
               {/* 2D Satellite Fallback Container */}
               <div
                 ref={map2dContainerRef}
-                className={`w-full h-full ${!use3DMode ? 'block' : 'hidden'}`}
+                className={`w-full h-full min-h-[420px] ${mainViewMode === 'map' && !use3DMode ? 'block' : 'hidden'}`}
               />
 
-          {/* Floating Map Controls HUD */}
-          <div className="absolute top-4 left-4 z-10 flex flex-col gap-2">
-            {/* Tool Selector Bar */}
-            <div className="flex rounded-xl bg-slate-900/90 backdrop-blur-md border border-slate-700/80 p-1 shadow-xl text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setDrawMode('roof')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  drawMode === 'roof'
-                    ? 'bg-blue-600 text-white shadow-md'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                }`}
-              >
-                <Layers size={14} />
-                <span>Rooftop Area ({roofVertices.length} pts)</span>
-              </button>
+              {/* Floating Map Controls HUD */}
+              <div className="absolute top-3 left-3 right-3 sm:right-auto z-10 flex flex-col gap-2 max-w-fit">
+                {/* Tool Selector Bar */}
+                <div className="flex flex-wrap rounded-xl bg-[#0B1424]/92 backdrop-blur-md border border-slate-700/80 p-1 shadow-xl text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setDrawMode('roof')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                      drawMode === 'roof'
+                        ? 'bg-[#F5A623] text-[#0B1424] shadow-md font-bold'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    <Layers size={14} />
+                    <span>Rooftop Area ({roofVertices.length} pts)</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => setDrawMode('obstacle')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  drawMode === 'obstacle'
-                    ? 'bg-rose-600 text-white shadow-md'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                }`}
-              >
-                <Shield size={14} />
-                <span>Mark Obstacles ({obstacles.length} placed)</span>
-              </button>
-            </div>
-
-            {/* Drawing Actions: Undo, Close, Clear */}
-            <div className="flex items-center gap-1.5 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 p-1 rounded-xl shadow-xl text-xs">
-              <button
-                type="button"
-                onClick={handleUndoVertex}
-                disabled={drawMode === 'roof' ? roofVertices.length === 0 : activeObstacleVertices.length === 0}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
-                title="Undo last placed vertex"
-              >
-                <Undo2 size={13} />
-                <span>Undo</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleClosePolygon}
-                disabled={
-                  drawMode === 'roof'
-                    ? roofVertices.length < 3 || isRoofClosed
-                    : activeObstacleVertices.length < 3
-                }
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 disabled:cursor-not-allowed font-medium transition cursor-pointer shadow-sm"
-                title="Close polygon outline"
-              >
-                <CheckCircle2 size={13} />
-                <span>Close {drawMode === 'roof' ? 'Roof' : 'Obstacle'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleClear}
-                disabled={drawMode === 'roof' ? roofVertices.length === 0 : activeObstacleVertices.length === 0}
-                className="flex items-center gap-1 px-2 py-1 rounded-lg text-rose-400 hover:bg-rose-950/50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
-                title="Clear vertices"
-              >
-                <Trash2 size={13} />
-              </button>
-            </div>
-
-            {/* Google Solar AI Building Detected Notification */}
-            {solarBuildingBounds && (
-              <div className="rounded-xl bg-slate-900/90 backdrop-blur-md border border-indigo-500/40 p-2.5 shadow-xl max-w-xs text-xs">
-                <div className="flex items-center gap-1.5 text-indigo-400 font-bold mb-1">
-                  <Sparkles size={14} />
-                  <span>Google Solar Building Detected</span>
+                  <button
+                    type="button"
+                    onClick={() => setDrawMode('obstacle')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                      drawMode === 'obstacle'
+                        ? 'bg-rose-600 text-white shadow-md'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    <Shield size={14} />
+                    <span>Mark Obstacles ({obstacles.length} placed)</span>
+                  </button>
                 </div>
-                <p className="text-2xs text-slate-300 mb-2 leading-relaxed">
-                  Potential for {solarBuildingBounds.panelCapacity} panels. Use official building bounding box as outline?
-                </p>
-                <button
-                  type="button"
-                  onClick={handleApplySolarBounds}
-                  className="w-full py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-2xs font-semibold transition cursor-pointer"
-                >
-                  Apply Building Outline
-                </button>
+
+                {/* Drawing Actions: Undo, Close, Clear */}
+                <div className="flex flex-wrap items-center gap-1.5 bg-[#0B1424]/92 backdrop-blur-md border border-slate-700/80 p-1 rounded-xl shadow-xl text-xs w-fit">
+                  <button
+                    type="button"
+                    onClick={handleUndoVertex}
+                    disabled={drawMode === 'roof' ? roofVertices.length === 0 : activeObstacleVertices.length === 0}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+                    title="Undo last placed vertex"
+                  >
+                    <Undo2 size={13} />
+                    <span>Undo</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleClosePolygon}
+                    disabled={
+                      drawMode === 'roof'
+                        ? roofVertices.length < 3 || isRoofClosed
+                        : activeObstacleVertices.length < 3
+                    }
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#10B981] hover:bg-emerald-500 text-white disabled:opacity-40 disabled:cursor-not-allowed font-medium transition cursor-pointer shadow-sm"
+                    title="Close polygon outline"
+                  >
+                    <CheckCircle2 size={13} />
+                    <span>Close {drawMode === 'roof' ? 'Roof' : 'Obstacle'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleClear}
+                    disabled={drawMode === 'roof' ? roofVertices.length === 0 : activeObstacleVertices.length === 0}
+                    className="flex items-center gap-1 px-2 py-1 rounded-lg text-rose-400 hover:bg-rose-950/50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+                    title="Clear vertices"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+
+                {/* Google Solar AI Building Detected Notification */}
+                {solarBuildingBounds && (
+                  <div className="rounded-xl bg-[#0B1424]/92 backdrop-blur-md border border-[#F5A623]/40 p-2.5 shadow-xl max-w-xs text-xs">
+                    <div className="flex items-center gap-1.5 text-[#FFC857] font-bold mb-1">
+                      <Sparkles size={14} />
+                      <span>Google Solar Building Detected</span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 mb-2 leading-relaxed">
+                      Potential for {solarBuildingBounds.panelCapacity} panels. Use official building bounding box as outline?
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleApplySolarBounds}
+                      className="w-full py-1.5 bg-[#F5A623] hover:bg-[#FFC857] text-[#0B1424] rounded-lg text-[11px] font-bold transition cursor-pointer"
+                    >
+                      Apply Building Outline
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          {/* Sane Area Warning Overlay */}
-          {liveMetrics.grossAreaM2 > 50000 && (
-            <div className="absolute bottom-4 left-4 z-10 bg-amber-950/90 border border-amber-600 rounded-xl p-3 text-xs text-amber-200 max-w-sm flex items-start gap-2 shadow-xl">
-              <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
-              <span>
-                Selected area ({liveMetrics.grossAreaM2} m²) is very large. Large commercial campuses may experience degraded 3D model fidelity with Meshy AI.
-              </span>
-            </div>
-          )}
+              {/* Sane Area Warning Overlay */}
+              {liveMetrics.grossAreaM2 > 50000 && (
+                <div className="absolute bottom-4 left-4 z-10 bg-amber-950/95 border border-amber-600 rounded-xl p-3 text-xs text-amber-200 max-w-sm flex items-start gap-2 shadow-xl">
+                  <AlertTriangle size={16} className="text-[#FFC857] shrink-0 mt-0.5" />
+                  <span>
+                    Selected area ({liveMetrics.grossAreaM2} m²) is very large. Large commercial campuses may experience degraded 3D model fidelity with Meshy AI.
+                  </span>
+                </div>
+              )}
 
-          {searchError && (
-            <div className="absolute top-16 right-4 z-10 bg-rose-950/90 border border-rose-600 rounded-xl p-3 text-xs text-rose-200 max-w-xs flex items-center justify-between shadow-xl">
-              <span>{searchError}</span>
-              <button type="button" onClick={() => setSearchError('')} className="ml-2 text-rose-400 hover:text-white">
-                <X size={14} />
-              </button>
+              {searchError && (
+                <div className="absolute top-16 right-4 z-10 bg-rose-950/95 border border-rose-600 rounded-xl p-3 text-xs text-rose-200 max-w-xs flex items-center justify-between shadow-xl">
+                  <span>{searchError}</span>
+                  <button type="button" onClick={() => setSearchError('')} className="ml-2 text-rose-400 hover:text-white cursor-pointer">
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-            </>
           )}
         </div>
 
         {/* ─── RIGHT CAD PANEL / METRICS & 3D VIEWER ─── */}
-        <div className="w-full lg:w-96 bg-slate-900 border-l border-slate-800 flex flex-col h-auto lg:h-full overflow-y-auto">
+        <div className="w-full lg:w-96 bg-[#101E32] border-t lg:border-t-0 lg:border-l border-slate-800/90 flex flex-col h-auto lg:h-full lg:overflow-y-auto shrink-0">
           {/* Header */}
-          <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+          <div className="p-4 border-b border-slate-800/90 flex items-center justify-between">
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
-              <Building2 size={16} className="text-blue-400" />
+              <Building2 size={16} className="text-[#F5A623]" />
               <span>Measured Geometry</span>
             </h2>
-            <span className="text-2xs px-2 py-0.5 bg-blue-500/20 text-blue-400 rounded-full font-semibold border border-blue-500/30">
+            <span className="text-[11px] px-2.5 py-0.5 bg-emerald-500/15 text-emerald-300 rounded-full font-semibold border border-emerald-500/30">
               Turf.js Verified
             </span>
           </div>
@@ -1071,30 +1101,30 @@ export default function Model3DView() {
           {/* Metrics Grid */}
           <div className="p-4 space-y-4">
             <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span className="text-slate-400 text-2xs font-medium">Gross Roof Area</span>
-                <p className="text-lg font-bold text-white mt-0.5">
+              <div className="bg-[#0B1424] p-3 rounded-xl border border-slate-800/90">
+                <span className="text-slate-400 text-[11px] font-medium">Gross Roof Area</span>
+                <p className="text-lg font-bold text-white mt-0.5 tabular-nums">
                   {liveMetrics.grossAreaM2} <span className="text-xs text-slate-400 font-normal">m²</span>
                 </p>
               </div>
 
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span className="text-slate-400 text-2xs font-medium">Usable Area</span>
-                <p className="text-lg font-bold text-emerald-400 mt-0.5">
+              <div className="bg-[#0B1424] p-3 rounded-xl border border-slate-800/90">
+                <span className="text-slate-400 text-[11px] font-medium">Usable Area</span>
+                <p className="text-lg font-bold text-[#10B981] mt-0.5 tabular-nums">
                   {liveMetrics.netUsableAreaM2} <span className="text-xs text-slate-400 font-normal">m²</span>
                 </p>
               </div>
 
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span className="text-slate-400 text-2xs font-medium">Perimeter</span>
-                <p className="text-sm font-semibold text-white mt-0.5">
+              <div className="bg-[#0B1424] p-3 rounded-xl border border-slate-800/90">
+                <span className="text-slate-400 text-[11px] font-medium">Perimeter</span>
+                <p className="text-sm font-semibold text-white mt-0.5 tabular-nums">
                   {liveMetrics.perimeterMeters} <span className="text-xs text-slate-400 font-normal">m</span>
                 </p>
               </div>
 
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span className="text-slate-400 text-2xs font-medium">Estimated Panels</span>
-                <p className="text-sm font-semibold text-blue-400 mt-0.5">
+              <div className="bg-[#0B1424] p-3 rounded-xl border border-slate-800/90">
+                <span className="text-slate-400 text-[11px] font-medium">Estimated Panels</span>
+                <p className="text-sm font-semibold text-[#FFC857] mt-0.5 tabular-nums">
                   ~{liveMetrics.estimatedPanels} <span className="text-xs text-slate-400 font-normal">modules</span>
                 </p>
               </div>
@@ -1102,33 +1132,33 @@ export default function Model3DView() {
 
             {/* Minimum Rotated Rectangle Metrics */}
             {liveMetrics.minRotatedRect && liveMetrics.minRotatedRect.widthMeters > 0 && (
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs">
-                <span className="text-slate-400 text-2xs font-medium uppercase tracking-wider">
+              <div className="bg-[#0B1424] p-3 rounded-xl border border-slate-800/90 text-xs">
+                <span className="text-slate-400 text-[11px] font-medium uppercase tracking-wider">
                   Minimum Rotated Rectangle
                 </span>
-                <div className="flex items-center justify-between mt-1 text-slate-200">
+                <div className="flex items-center justify-between mt-1.5 text-slate-200">
                   <span>Width × Depth:</span>
-                  <span className="font-semibold text-white">
+                  <span className="font-semibold text-white tabular-nums">
                     {liveMetrics.minRotatedRect.widthMeters}m × {liveMetrics.minRotatedRect.heightMeters}m
                   </span>
                 </div>
-                <div className="flex items-center justify-between mt-1 text-slate-400 text-2xs">
+                <div className="flex items-center justify-between mt-1 text-slate-400 text-[11px]">
                   <span>Dominant Bearing:</span>
-                  <span>{liveMetrics.minRotatedRect.bearingDeg}°</span>
+                  <span className="tabular-nums text-slate-200">{liveMetrics.minRotatedRect.bearingDeg}°</span>
                 </div>
               </div>
             )}
 
             {/* Obstacles List */}
-            <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 text-xs">
+            <div className="bg-[#0B1424] p-3 rounded-xl border border-slate-800/90 text-xs">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-slate-400 text-2xs font-medium uppercase tracking-wider">
+                <span className="text-slate-400 text-[11px] font-medium uppercase tracking-wider">
                   Obstacles / Exclusion Zones ({obstacles.length})
                 </span>
-                <span className="text-2xs text-rose-400 font-medium">0.5m setback applied</span>
+                <span className="text-[11px] text-rose-400 font-medium">0.5m setback applied</span>
               </div>
               {obstacles.length === 0 ? (
-                <p className="text-2xs text-slate-500 italic">
+                <p className="text-[11px] text-slate-500 italic">
                   No obstacles marked. Use &apos;Mark Obstacles&apos; tool to outline AC units, tanks, or stairwells.
                 </p>
               ) : (
@@ -1136,7 +1166,7 @@ export default function Model3DView() {
                   {obstacles.map((obs, idx) => (
                     <div
                       key={idx}
-                      className="flex items-center justify-between p-1.5 bg-slate-900 rounded border border-slate-800 text-2xs"
+                      className="flex items-center justify-between p-1.5 bg-[#101E32] rounded-lg border border-slate-800 text-[11px]"
                     >
                       <span className="text-slate-300 font-medium">Obstacle #{idx + 1} ({obs.length} vertices)</span>
                       <button
@@ -1153,14 +1183,14 @@ export default function Model3DView() {
             </div>
 
             {/* Action Buttons */}
-            <div className="space-y-2 pt-2">
+            <div className="space-y-2 pt-1">
               <button
                 type="button"
                 onClick={() => setIsConfirmModalOpen(true)}
                 disabled={roofVertices.length < 3}
-                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs shadow-lg shadow-blue-500/20 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-[#F5A623] to-[#FFC857] hover:brightness-105 text-[#0B1424] font-bold text-xs shadow-lg shadow-amber-500/15 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
-                <Sparkles size={16} className="text-amber-300" />
+                <Sparkles size={16} />
                 <span>Generate 3D Model (Meshy AI)</span>
               </button>
 
@@ -1168,34 +1198,32 @@ export default function Model3DView() {
                 type="button"
                 onClick={handleOpenPanelOptimizer}
                 disabled={roofVertices.length < 3}
-                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs border border-slate-700 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#0B1424] hover:bg-slate-800/90 text-white font-semibold text-xs border border-slate-700/80 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 <span>Open AI Panel Optimizer</span>
-                <ArrowRight size={15} />
+                <ArrowRight size={15} className="text-[#F5A623]" />
               </button>
             </div>
 
-            {/* Interactive 3D Viewer Container (Phase 3 Integration) */}
-            <div className="mt-4 pt-4 border-t border-slate-800">
+            {/* Interactive 3D Viewer Container */}
+            <div className="mt-4 pt-4 border-t border-slate-800/90">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-2xs font-bold text-slate-400 uppercase tracking-wider">3D Mesh View</span>
-                {activeJob && mainViewMode !== 'studio' && (
-                  <button
-                    type="button"
-                    onClick={() => setMainViewMode('studio')}
-                    className="text-2xs text-indigo-400 hover:text-indigo-300 font-bold flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>Full Studio View</span>
-                    <ArrowRight size={11} />
-                  </button>
-                )}
+                <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">3D Mesh View</span>
+                <button
+                  type="button"
+                  onClick={() => setMainViewMode(mainViewMode === 'studio' ? 'map' : 'studio')}
+                  className="text-[11px] text-[#F5A623] hover:text-[#FFC857] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <span>{mainViewMode === 'studio' ? 'Return to Map' : 'Full Studio View'}</span>
+                  <ArrowRight size={11} />
+                </button>
               </div>
               <Model3DCanvas
                 job={activeJob}
                 polygonCoordinates={roofVertices}
                 obstacles={obstacles}
                 minRotatedRect={liveMetrics.minRotatedRect}
-                canvasHeight="h-[380px]"
+                canvasHeight="h-[420px]"
               />
             </div>
           </div>
@@ -1204,8 +1232,8 @@ export default function Model3DView() {
 
       {/* ─── MESHY AI GENERATION CONFIRMATION MODAL ─── */}
       {isConfirmModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 text-slate-100 shadow-2xl relative my-8">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1424]/85 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="max-w-md w-full bg-[#101E32] border border-slate-700/80 rounded-2xl p-6 text-slate-100 shadow-2xl relative my-8">
             <button
               type="button"
               onClick={() => setIsConfirmModalOpen(false)}
@@ -1214,8 +1242,8 @@ export default function Model3DView() {
               <X size={18} />
             </button>
 
-            <div className="flex items-center gap-2.5 text-blue-400 font-bold text-base mb-2">
-              <Sparkles size={20} className="text-amber-400" />
+            <div className="flex items-center gap-2.5 text-white font-bold text-base mb-2">
+              <Sparkles size={20} className="text-[#F5A623]" />
               <span>Generate 3D Rooftop Mesh</span>
             </div>
 
@@ -1232,12 +1260,12 @@ export default function Model3DView() {
                   onClick={() => setPhotoSourceMode('google')}
                   className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
                     photoSourceMode === 'google'
-                      ? 'border-blue-500 bg-blue-950/30 text-white'
-                      : 'border-slate-800 bg-slate-950 text-slate-400'
+                      ? 'border-[#F5A623] bg-[#F5A623]/10 text-white'
+                      : 'border-slate-800 bg-[#0B1424] text-slate-400'
                   }`}
                 >
-                  <p className="font-semibold text-2xs">Top-Down Satellite</p>
-                  <p className="text-3xs text-slate-400 mt-0.5">Real Google Maps capture</p>
+                  <p className="font-semibold text-[11px]">Top-Down Satellite</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">Real Google Maps capture</p>
                 </button>
 
                 <button
@@ -1245,20 +1273,20 @@ export default function Model3DView() {
                   onClick={() => setPhotoSourceMode('upload')}
                   className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
                     photoSourceMode === 'upload'
-                      ? 'border-blue-500 bg-blue-950/30 text-white'
-                      : 'border-slate-800 bg-slate-950 text-slate-400'
+                      ? 'border-[#F5A623] bg-[#F5A623]/10 text-white'
+                      : 'border-slate-800 bg-[#0B1424] text-slate-400'
                   }`}
                 >
-                  <p className="font-semibold text-2xs">Custom Drone / Photo</p>
-                  <p className="text-3xs text-slate-400 mt-0.5">Upload personal file</p>
+                  <p className="font-semibold text-[11px]">Custom Drone / Photo</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">Upload personal file</p>
                 </button>
               </div>
 
               {photoSourceMode === 'upload' && (
-                <div className="mt-2 p-3 bg-slate-950 border border-slate-800 rounded-xl">
-                  <label className="flex flex-col items-center justify-center p-3 border-2 border-dashed border-slate-700 rounded-lg cursor-pointer hover:border-slate-500 transition">
+                <div className="mt-2 p-3 bg-[#0B1424] border border-slate-800 rounded-xl">
+                  <label className="flex flex-col items-center justify-center p-3 border-2 border-dashed border-slate-700 rounded-lg cursor-pointer hover:border-[#F5A623]/60 transition">
                     <UploadCloud size={20} className="text-slate-400 mb-1" />
-                    <span className="text-2xs text-slate-300 font-medium">
+                    <span className="text-[11px] text-slate-300 font-medium">
                       {uploadedPhotoFile ? uploadedPhotoFile.name : 'Select aerial photo (min 512px, max 20MB)'}
                     </span>
                     <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
@@ -1267,15 +1295,15 @@ export default function Model3DView() {
               )}
             </div>
 
-            {/* ─── REAL SATELLITE / UPLOADED AERIAL PREVIEW (Requirement 6 & 8) ─── */}
-            <div className="mb-4 bg-slate-950 border border-slate-800 rounded-xl p-3">
+            {/* ─── REAL SATELLITE / UPLOADED AERIAL PREVIEW ─── */}
+            <div className="mb-4 bg-[#0B1424] border border-slate-800 rounded-xl p-3">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-2xs font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                  <Eye size={12} className="text-blue-400" />
+                <span className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <Eye size={12} className="text-[#F5A623]" />
                   <span>Exact Image Sent to Meshy AI</span>
                 </span>
                 {previewData && (
-                  <span className="text-3xs px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-700/60 text-emerald-300 font-medium">
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-700/60 text-emerald-300 font-medium">
                     Unmodified Bytes
                   </span>
                 )}
@@ -1283,9 +1311,9 @@ export default function Model3DView() {
 
               {isPreviewLoading ? (
                 <div className="flex flex-col items-center justify-center py-8 text-slate-400 space-y-2">
-                  <Loader2 size={22} className="animate-spin text-blue-500" />
+                  <Loader2 size={22} className="animate-spin text-[#F5A623]" />
                   <span className="text-xs">Capturing top-down satellite perspective...</span>
-                  <span className="text-3xs text-slate-500">Checking zoom and color variance guards</span>
+                  <span className="text-[10px] text-slate-500">Checking zoom and color variance guards</span>
                 </div>
               ) : previewError ? (
                 <div className="p-3 rounded-lg bg-rose-950/70 border border-rose-800 text-rose-200 text-xs space-y-1">
@@ -1293,11 +1321,11 @@ export default function Model3DView() {
                     <AlertTriangle size={14} />
                     <span>Capture / Guard Rejection</span>
                   </div>
-                  <p className="text-2xs text-rose-200 leading-relaxed">{previewError}</p>
+                  <p className="text-[11px] text-rose-200 leading-relaxed">{previewError}</p>
                   <button
                     type="button"
                     onClick={fetchPreview}
-                    className="mt-2 text-3xs font-semibold text-blue-400 hover:text-blue-300 underline cursor-pointer"
+                    className="mt-2 text-[10px] font-semibold text-[#FFC857] hover:text-amber-200 underline cursor-pointer"
                   >
                     Retry Capture
                   </button>
@@ -1310,30 +1338,30 @@ export default function Model3DView() {
                       alt="Satellite Rooftop Capture"
                       className="w-full h-full object-contain"
                     />
-                    <div className="absolute top-2 left-2 px-2 py-0.5 bg-black/70 backdrop-blur-md rounded text-3xs font-mono text-white">
+                    <div className="absolute top-2 left-2 px-2 py-0.5 bg-black/70 backdrop-blur-md rounded text-[10px] font-mono text-white">
                       Zoom {previewData.zoom || 20}
                     </div>
                   </div>
 
                   {/* Metadata Badges */}
-                  <div className="grid grid-cols-2 gap-2 text-3xs">
-                    <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                  <div className="grid grid-cols-2 gap-2 text-[10px]">
+                    <div className="bg-[#101E32] border border-slate-800 rounded-lg p-2">
                       <span className="text-slate-400 block">Dimensions</span>
-                      <span className="text-slate-100 font-bold font-mono text-2xs">
+                      <span className="text-slate-100 font-bold font-mono text-[11px]">
                         {previewData.width} × {previewData.height} px
                       </span>
                     </div>
-                    <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                    <div className="bg-[#101E32] border border-slate-800 rounded-lg p-2">
                       <span className="text-slate-400 block">Audited File Size</span>
-                      <span className="text-slate-100 font-bold font-mono text-2xs">
+                      <span className="text-slate-100 font-bold font-mono text-[11px]">
                         {previewData.sizeFormatted || `${Math.round(previewData.sizeBytes / 1024)} KB`}
                       </span>
                     </div>
                   </div>
 
-                  <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-3xs space-y-0.5">
+                  <div className="bg-[#101E32] border border-slate-800 rounded-lg p-2 text-[10px] space-y-0.5">
                     <span className="text-slate-400 block">SHA-256 Fingerprint:</span>
-                    <span className="font-mono text-slate-300 break-all text-3xs select-all">
+                    <span className="font-mono text-slate-300 break-all text-[10px] select-all">
                       {previewData.sha256}
                     </span>
                   </div>
@@ -1346,10 +1374,10 @@ export default function Model3DView() {
             </div>
 
             {/* Credit Cost Box */}
-            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 mb-4 text-xs space-y-1.5">
+            <div className="bg-[#0B1424] border border-slate-800 rounded-xl p-3 mb-4 text-xs space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">Estimated Credit Cost:</span>
-                <span className="font-bold text-amber-400">~5–10 credits</span>
+                <span className="font-bold text-[#FFC857]">~5–10 credits</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">Target Polycount:</span>
@@ -1362,17 +1390,17 @@ export default function Model3DView() {
             </div>
 
             {/* Meshy AI API Key Config (Direct Mode / Developer Key) */}
-            <div className="space-y-1.5 mb-4 p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs">
+            <div className="space-y-1.5 mb-4 p-3 bg-[#0B1424] border border-slate-800 rounded-xl text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-slate-300 font-medium flex items-center gap-1.5">
-                  <Key size={13} className="text-amber-400" />
+                  <Key size={13} className="text-[#F5A623]" />
                   <span>Meshy API Key (Direct Cloud)</span>
                 </span>
                 <a
                   href="https://www.meshy.ai/workspace"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-3xs text-blue-400 hover:text-blue-300 flex items-center gap-1 transition"
+                  className="text-[10px] text-[#FFC857] hover:text-amber-200 flex items-center gap-1 transition"
                   title="Open Meshy Developers Workspace"
                 >
                   <span>Developers Portal</span>
@@ -1386,11 +1414,11 @@ export default function Model3DView() {
                   placeholder="msy_... (or leave empty for Automated Twin)"
                   value={meshyApiKey}
                   onChange={(e) => handleMeshyApiKeyChange(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 font-mono focus:outline-none focus:border-blue-500"
+                  className="w-full bg-[#101E32] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 font-mono focus:outline-none focus:border-[#F5A623]"
                 />
               </div>
 
-              <div className="flex items-center justify-between text-3xs text-slate-400 pt-0.5">
+              <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
                 <span>
                   {meshyApiKey?.trim().startsWith('msy_') ? (
                     <span className="text-emerald-400 font-semibold">✓ Custom Meshy 7.1 Key Active</span>
@@ -1402,7 +1430,7 @@ export default function Model3DView() {
                   <button
                     type="button"
                     onClick={() => handleMeshyApiKeyChange('')}
-                    className="text-slate-500 hover:text-slate-300"
+                    className="text-slate-500 hover:text-slate-300 cursor-pointer"
                   >
                     Clear
                   </button>
@@ -1411,13 +1439,13 @@ export default function Model3DView() {
             </div>
 
             {/* Quick Session Refresh Helper Banner */}
-            <div className="mb-4 flex items-center justify-between p-2 rounded-lg bg-slate-950/70 border border-slate-800 text-3xs text-slate-400">
+            <div className="mb-4 flex items-center justify-between p-2 rounded-lg bg-[#0B1424] border border-slate-800 text-[10px] text-slate-400">
               <span>Cloud Session:</span>
               <button
                 type="button"
                 onClick={handleQuickSessionRefresh}
                 disabled={isRefreshingSession}
-                className="flex items-center gap-1 text-blue-400 hover:text-blue-300 font-semibold cursor-pointer disabled:opacity-50"
+                className="flex items-center gap-1 text-[#FFC857] hover:text-amber-200 font-semibold cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw size={11} className={isRefreshingSession ? 'animate-spin' : ''} />
                 <span>{isRefreshingSession ? 'Refreshing...' : 'Quick Refresh Session'}</span>
@@ -1433,16 +1461,16 @@ export default function Model3DView() {
             {jobError && (
               <div className="mb-4 p-2.5 bg-rose-950/80 border border-rose-700 rounded-lg text-rose-200 text-xs space-y-1">
                 <p className="font-medium">{jobError}</p>
-                <p className="text-3xs text-rose-300">Tip: Click "Quick Refresh Session" above or enter your Meshy API Key from the Developers tab.</p>
+                <p className="text-[10px] text-rose-300">Tip: Click &quot;Quick Refresh Session&quot; above or enter your Meshy API Key from the Developers tab.</p>
               </div>
             )}
 
-            {/* Action Buttons: Cancel (Requirement 6) and Confirm */}
+            {/* Action Buttons: Cancel and Confirm */}
             <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => setIsConfirmModalOpen(false)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer transition"
+                className="flex-1 py-2.5 rounded-xl border border-slate-700 bg-[#0B1424] hover:bg-slate-800 text-slate-200 text-xs font-semibold cursor-pointer transition"
               >
                 Cancel
               </button>
@@ -1451,7 +1479,7 @@ export default function Model3DView() {
                 type="button"
                 onClick={handleStartMeshyGeneration}
                 disabled={isGenerating || isPreviewLoading || !previewData || Boolean(previewError)}
-                className="flex-1 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl font-bold text-xs shadow-lg transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                className="flex-1 py-2.5 bg-gradient-to-r from-[#F5A623] to-[#FFC857] hover:brightness-105 text-[#0B1424] rounded-xl font-bold text-xs shadow-lg transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {isGenerating ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
                 <span>{isGenerating ? 'Initiating Task...' : 'Confirm & Generate Model'}</span>

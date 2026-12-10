@@ -79,14 +79,22 @@ class SolarControllerIntegrationTest {
         SolarPotentialDTO dto = solarPotentialService.assessSolarPotential(18.5204, 73.8567, 150.0, "Pune Rooftop Site");
 
         assertThat(dto.getRoofAreaM2()).isEqualTo(150.0);
-        assertThat(dto.getEstimatedPanelCount()).isGreaterThan(0);
+        assertThat(dto.getUsableAreaM2()).isEqualTo(112.5);
+        assertThat(dto.getEstimatedPanelCount()).isEqualTo(56);
+        assertThat(dto.getPanelCapacityWatts()).isEqualTo(400.0);
+        assertThat(dto.getSystemSizeKWp()).isEqualTo(22.4);
+        assertThat(dto.getInstallationCost()).isEqualTo(1008000.0);
+        assertThat(dto.getIrradianceSource()).isIn("PVGIS_LIVE", "GEOGRAPHICAL_FALLBACK");
+        assertThat(dto.getWeatherSource()).isIn("OPEN_METEO_LIVE", "REGIONAL_FALLBACK");
+        assertThat(dto.getAssessedAt()).isNotNull();
         assertThat(dto.getAnnualGenerationKwh()).isGreaterThan(0.0);
-        assertThat(dto.getRoofUtilizationPercent()).isGreaterThan(0.0);
+        assertThat(dto.getRoofUtilizationPercent()).isEqualTo(75.0);
         assertThat(dto.getSolarScore()).isGreaterThan(0.0);
         assertThat(dto.getCarbonOffsetKg()).isGreaterThan(0.0);
         assertThat(dto.getHomesPowered()).isGreaterThan(0.0);
         assertThat(dto.getAnnualSavings()).isGreaterThan(0.0);
         assertThat(dto.getMonthlyGeneration()).hasSize(12);
+        assertThat(dto.getMonthlyGeneration()).allSatisfy(m -> assertThat(m.getIrradianceKwhM2()).isGreaterThan(0.0));
         assertThat(dto.getRecommendations()).isNotEmpty();
     }
 

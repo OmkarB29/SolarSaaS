@@ -5,15 +5,21 @@ public class MonthlyGenerationDTO {
     private int monthIndex;
     private double generationKwh;
     private double percentage;
+    private double irradianceKwhM2;
 
     public MonthlyGenerationDTO() {
     }
 
     public MonthlyGenerationDTO(String month, int monthIndex, double generationKwh, double percentage) {
+        this(month, monthIndex, generationKwh, percentage, 0.0);
+    }
+
+    public MonthlyGenerationDTO(String month, int monthIndex, double generationKwh, double percentage, double irradianceKwhM2) {
         this.month = month;
         this.monthIndex = monthIndex;
         this.generationKwh = generationKwh;
         this.percentage = percentage;
+        this.irradianceKwhM2 = irradianceKwhM2;
     }
 
     public String getMonth() {
@@ -46,5 +52,13 @@ public class MonthlyGenerationDTO {
 
     public void setPercentage(double percentage) {
         this.percentage = percentage;
+    }
+
+    public double getIrradianceKwhM2() {
+        return irradianceKwhM2;
+    }
+
+    public void setIrradianceKwhM2(double irradianceKwhM2) {
+        this.irradianceKwhM2 = irradianceKwhM2;
     }
 }

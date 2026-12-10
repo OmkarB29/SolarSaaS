@@ -115,11 +115,11 @@ const AdminAnalytics = () => {
                         <td className="py-3 text-slate-600 text-xs">{email.subject}</td>
                         <td className="py-3">
                           {email.status === 'SENT' ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                               <CheckCircle2 size={10} /> SENT
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-semibold bg-rose-50 text-rose-700 border border-rose-200" title={email.errorMessage}>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200" title={email.errorMessage}>
                               <AlertTriangle size={10} /> FAILED
                             </span>
                           )}

@@ -20,6 +20,8 @@ public class AIRecommendationDTO {
     private List<ActionPlanStepDTO> actionPlan = new ArrayList<>();
     private Instant generatedAt;
     private Instant createdAt;
+    private String advisorSource;
+    private String modelUsed;
 
     public AIRecommendationDTO() {
     }
@@ -142,5 +144,21 @@ public class AIRecommendationDTO {
 
     public void setCreatedAt(Instant createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public String getAdvisorSource() {
+        return advisorSource;
+    }
+
+    public void setAdvisorSource(String advisorSource) {
+        this.advisorSource = advisorSource;
+    }
+
+    public String getModelUsed() {
+        return modelUsed;
+    }
+
+    public void setModelUsed(String modelUsed) {
+        this.modelUsed = modelUsed;
     }
 }

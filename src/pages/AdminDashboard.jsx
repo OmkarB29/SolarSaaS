@@ -490,16 +490,16 @@ const AdminDashboard = () => {
                         <div className="font-medium text-slate-900 truncate" title={item.address || item.formattedAddress || `${item.latitude}, ${item.longitude}`}>
                           {item.address || item.formattedAddress || 'Rooftop Location'}
                         </div>
-                        <div className="font-mono text-2xs text-slate-400">
+                        <div className="font-mono text-[11px] text-slate-400">
                           {Number(item.latitude).toFixed(4)}, {Number(item.longitude).toFixed(4)}
                         </div>
                       </td>
                       <td className="py-3 px-4 text-center">
                         <span className="font-bold text-slate-800">{Math.round(item.solarScore || 0)}</span>
-                        <span className="text-2xs text-slate-400">/100</span>
+                        <span className="text-[11px] text-slate-400">/100</span>
                       </td>
                       <td className="py-3 px-4 text-center">
-                        <span className={`inline-flex px-2 py-0.5 rounded-full text-2xs font-semibold ${
+                        <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                           (item.solarQualityBadge === 'EXCELLENT' || item.solarQuality === 'EXCELLENT') ? 'bg-emerald-100 text-emerald-800' :
                           (item.solarQualityBadge === 'GOOD' || item.solarQuality === 'GOOD') ? 'bg-blue-100 text-blue-800' :
                           (item.solarQualityBadge === 'MODERATE' || item.solarQuality === 'MODERATE') ? 'bg-amber-100 text-amber-800' :
@@ -565,7 +565,7 @@ const AdminDashboard = () => {
                         )}
                       </td>
                       <td className="py-3 px-4 text-center">
-                        <span className={`inline-flex px-2.5 py-0.5 rounded-full text-2xs font-bold ${
+                        <span className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
                           item.layoutMode === 'MAXIMUM_CAPACITY' ? 'bg-amber-100 text-amber-800' :
                           item.layoutMode === 'HIGH_EFFICIENCY' ? 'bg-indigo-100 text-indigo-800' :
                           'bg-emerald-100 text-emerald-800'
@@ -587,7 +587,7 @@ const AdminDashboard = () => {
                       </td>
                       <td className="py-3 px-4 text-center">
                         <span className="font-bold text-slate-800">{Math.round(item.optimizationScore || 0)}</span>
-                        <span className="text-2xs text-slate-400">/100</span>
+                        <span className="text-[11px] text-slate-400">/100</span>
                       </td>
                       <td className="py-3 px-4 text-right font-medium text-amber-600">
                         {formatNumber(item.annualGenerationKwh || 0)} kWh

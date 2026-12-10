@@ -23,6 +23,7 @@ public class SolarPotentialSaveRequest {
     private Double systemSizeKWp;
     private Integer estimatedPanelCount;
     private Double roofUtilizationPercent;
+    private Double weatherAdjustmentFactor;
     private Double annualSavings;
     private Double paybackYears;
     private Double carbonOffsetKg;
@@ -137,6 +138,14 @@ public class SolarPotentialSaveRequest {
 
     public void setRoofUtilizationPercent(Double roofUtilizationPercent) {
         this.roofUtilizationPercent = roofUtilizationPercent;
+    }
+
+    public Double getWeatherAdjustmentFactor() {
+        return weatherAdjustmentFactor;
+    }
+
+    public void setWeatherAdjustmentFactor(Double weatherAdjustmentFactor) {
+        this.weatherAdjustmentFactor = weatherAdjustmentFactor;
     }
 
     public Double getCarbonOffsetKg() {

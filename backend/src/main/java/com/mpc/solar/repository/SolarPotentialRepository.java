@@ -15,6 +15,8 @@ public interface SolarPotentialRepository extends JpaRepository<SolarPotential, 
 
     Optional<SolarPotential> findByIdAndUserId(Long id, Long userId);
 
+    Optional<SolarPotential> findFirstByAnalysisIdOrderByCreatedAtDesc(Long analysisId);
+
     @Query("SELECT AVG(s.solarScore) FROM SolarPotential s")
     Double findAverageSolarScore();
 

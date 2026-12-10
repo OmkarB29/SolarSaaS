@@ -20,6 +20,9 @@ public class SolarPotentialMapper {
 
         SolarPotentialDTO dto = new SolarPotentialDTO();
         dto.setId(entity.getId());
+        if (entity.getAnalysis() != null) {
+            dto.setAnalysisId(entity.getAnalysis().getId());
+        }
         dto.setLatitude(entity.getLatitude() != null ? entity.getLatitude() : 0.0);
         dto.setLongitude(entity.getLongitude() != null ? entity.getLongitude() : 0.0);
         dto.setAddress(entity.getAddress());
@@ -41,13 +44,21 @@ public class SolarPotentialMapper {
         dto.setRecommendationLevel(entity.getRecommendationLevel());
         dto.setPolygonCoordinatesJson(entity.getPolygonCoordinatesJson());
         dto.setCreatedAt(entity.getCreatedAt());
+        dto.setAssessedAt(entity.getCreatedAt());
+
+        // Derived transparency fields consistent with SolarPotentialService
+        double usableArea = dto.getRoofAreaM2() * (dto.getRoofUtilizationPercent() / 100.0);
+        dto.setUsableAreaM2(usableArea);
+        dto.setInstallationCost(Math.round(dto.getSystemSizeKWp() * 45000.0));
+        dto.setPanelCapacityWatts(400.0);
+        dto.setCarbonOffsetFactor(0.82);
 
         // Backward compatibility mappings
         dto.setMaxArrayPanels(dto.getEstimatedPanelCount());
-        dto.setMaxArrayArea(dto.getRoofAreaM2() * 0.75);
+        dto.setMaxArrayArea(usableArea);
         dto.setAnnualEnergyKwh(dto.getAnnualGenerationKwh());
         dto.setYearlySunshineHours(dto.getPeakSunHours() * 365.0);
-        dto.setRoofSegmentsCount(4);
+        dto.setRoofSegmentsCount(0);
 
         // Quality badges
         double score = dto.getSolarScore();

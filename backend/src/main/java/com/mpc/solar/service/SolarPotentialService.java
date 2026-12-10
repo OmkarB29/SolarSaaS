@@ -88,42 +88,41 @@ public class SolarPotentialService {
 
         // 2. Fetch live Open-Meteo weather data
         WeatherResponseDTO weather = null;
+        boolean weatherLive = false;
         try {
             weather = weatherService.getWeather(latitude, longitude);
+            weatherLive = weather != null && (weather.getCloudCover() != null || weather.getTemperature() != null);
         } catch (Exception e) {
             log.warn("Weather API call failed: {}. Using regional standard weather profile.", e.getMessage());
         }
 
         double cloudCover = (weather != null && weather.getCloudCover() != null) ? weather.getCloudCover() : 25.0;
         double temperature = (weather != null && weather.getTemperature() != null) ? weather.getTemperature() : 28.0;
-        double sunshineHours = (weather != null && weather.getSunshineHours() != null)
-                ? weather.getSunshineHours()
-                : pvgisResult.getPeakSunHours();
 
-        // 3. System Size: systemSizeKWp = roofArea * 0.75 * 0.20 (75% usable, 20% panel efficiency)
-        double usableArea = actualRoofArea * 0.75;
-        double systemSizeKWp = round(usableArea * 0.20, 2);
-
-        // 4. Panel Count: panelCount = usableArea / 2.0 (assuming 2m2 per panel)
-        int panelCount = (int) Math.floor(usableArea / 2.0);
+        // 3. Panel Count & System Size: 75% usable area, 2.0 m2 per 400W (0.40 kWp) module
+        double usableArea = round(actualRoofArea * 0.75, 2);
+        int panelCount = Math.max(0, (int) Math.floor(usableArea / 2.0));
+        double panelCapacityWatts = 400.0;
+        double systemSizeKWp = round((panelCount * panelCapacityWatts) / 1000.0, 2);
 
         // 5. Weather Adjustment: weatherFactor = 1 - (cloudCover / 100 * 0.25)
         double weatherAdjustmentFactor = round(1.0 - ((cloudCover / 100.0) * 0.25), 4);
 
-        // 6. Annual Generation: annualGeneration = irradiance * usableArea * panelEfficiency * weatherAdjustment
+        // 6. Annual Generation: annualGeneration = irradiance * systemSizeKWp * weatherAdjustment
         double annualIrradiance = pvgisResult.getAnnualIrradianceKwhM2();
-        double annualGeneration = round(annualIrradiance * usableArea * 0.20 * weatherAdjustmentFactor, 1);
+        double annualGeneration = round(annualIrradiance * systemSizeKWp * weatherAdjustmentFactor, 1);
 
         // 7. Annual Savings: annualSavings = annualGeneration * tariff (default tariff = ₹8.0/kWh)
         double tariff = 8.0;
         double annualSavings = round(annualGeneration * tariff, 0);
 
         // 8. Payback Period: payback = installationCost / annualSavings (installationCost = systemSizeKWp * 45000)
-        double installationCost = systemSizeKWp * 45000.0;
+        double installationCost = round(systemSizeKWp * 45000.0, 0);
         double payback = annualSavings > 0 ? round(installationCost / annualSavings, 1) : 0.0;
 
         // 9. Carbon Offset: carbonOffset = annualGeneration * 0.82 kg
-        double carbonOffset = round(annualGeneration * 0.82, 1);
+        double carbonOffsetFactor = 0.82;
+        double carbonOffset = round(annualGeneration * carbonOffsetFactor, 1);
 
         // 10. Homes Powered: homesPowered = annualGeneration / 3500
         double homesPowered = round(annualGeneration / 3500.0, 1);
@@ -156,9 +155,9 @@ public class SolarPotentialService {
             double monthIrradiance = (pvgisMonthly != null && i < pvgisMonthly.size())
                     ? pvgisMonthly.get(i).getMonthlyIrradianceKwhM2()
                     : (annualIrradiance / 12.0);
-            double monthGen = round(monthIrradiance * usableArea * 0.20 * weatherAdjustmentFactor, 0);
+            double monthGen = round(monthIrradiance * systemSizeKWp * weatherAdjustmentFactor, 0);
             double monthPct = annualGeneration > 0 ? round((monthGen / annualGeneration) * 100.0, 1) : 8.3;
-            monthlyList.add(new MonthlyGenerationDTO(MONTH_NAMES[i], i + 1, monthGen, monthPct));
+            monthlyList.add(new MonthlyGenerationDTO(MONTH_NAMES[i], i + 1, monthGen, monthPct, round(monthIrradiance, 1)));
         }
 
         // 13. Deterministic Solar Recommendations Engine
@@ -175,6 +174,8 @@ public class SolarPotentialService {
         dto.setLongitude(longitude);
         dto.setAddress(resolvedAddress);
         dto.setRoofAreaM2(actualRoofArea);
+        dto.setUsableAreaM2(usableArea);
+        dto.setInstallationCost(installationCost);
         dto.setAnnualIrradianceKwhM2(annualIrradiance);
         dto.setAnnualGenerationKwh(annualGeneration);
         dto.setPeakSunHours(pvgisResult.getPeakSunHours());
@@ -182,7 +183,12 @@ public class SolarPotentialService {
         dto.setTemperatureAvg(temperature);
         dto.setSystemSizeKWp(systemSizeKWp);
         dto.setEstimatedPanelCount(panelCount);
+        dto.setPanelCapacityWatts(panelCapacityWatts);
+        dto.setCarbonOffsetFactor(carbonOffsetFactor);
         dto.setWeatherAdjustmentFactor(weatherAdjustmentFactor);
+        dto.setIrradianceSource(pvgisResult.isLive() ? "PVGIS_LIVE" : "GEOGRAPHICAL_FALLBACK");
+        dto.setWeatherSource(weatherLive ? "OPEN_METEO_LIVE" : "REGIONAL_FALLBACK");
+        dto.setAssessedAt(Instant.now());
         dto.setRoofUtilizationPercent(roofUtilization);
         dto.setAnnualSavings(annualSavings);
         dto.setPaybackYears(payback);
@@ -201,7 +207,7 @@ public class SolarPotentialService {
         dto.setMaxArrayArea(usableArea);
         dto.setAnnualEnergyKwh(annualGeneration);
         dto.setYearlySunshineHours(pvgisResult.getPeakSunHours() * 365.0);
-        dto.setRoofSegmentsCount(4);
+        dto.setRoofSegmentsCount(0);
 
         return dto;
     }
@@ -328,7 +334,9 @@ public class SolarPotentialService {
         analysis.setRoi(roi);
         analysis.setPaybackPeriod(payback);
         analysis.setCo2Reduction(co2);
-        analysis.setWeatherAdjustment(1.0);
+        analysis.setWeatherAdjustment(
+                request.getWeatherAdjustmentFactor() != null ? request.getWeatherAdjustmentFactor() : 1.0
+        );
         Analysis savedAnalysis = analysisRepository.save(analysis);
 
         // 2. Atomically create Proposal entry

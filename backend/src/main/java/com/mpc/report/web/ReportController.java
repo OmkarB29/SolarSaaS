@@ -1,6 +1,7 @@
 package com.mpc.report.web;
 
 import com.mpc.report.service.ReportService;
+import com.mpc.report.web.dto.ReportEmailRequest;
 import com.mpc.report.web.dto.ReportRequest;
 import com.mpc.report.web.dto.ReportResponse;
 import jakarta.validation.Valid;
@@ -53,7 +54,8 @@ public class ReportController {
     @PostMapping("/{id}/resend-email")
     public ReportResponse resendEmail(@PathVariable Long id,
                                       @RequestParam(required = false) String lang,
+                                      @RequestBody(required = false) ReportEmailRequest emailRequest,
                                       Authentication authentication) {
-        return reportService.resendReportEmail(authentication.getName(), id, lang);
+        return reportService.resendReportEmail(authentication.getName(), id, lang, emailRequest);
     }
 }

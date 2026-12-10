@@ -75,8 +75,8 @@ const AnalysisHistory = () => {
     setSuccessMsg('');
 
     try {
-      // Trigger PDF download
-      downloadAnalysisReport(analysis, null, language);
+      // Trigger PDF download & capture identical bytes for backend email attachment
+      const pdfArtifact = await downloadAnalysisReport(analysis, null, language);
 
       // Save report record to backend
       const reportRes = await reportApiService.saveReport({
@@ -85,6 +85,13 @@ const AnalysisHistory = () => {
         analysisId: analysis.id,
         filePath: `/reports/solar_feasibility_${analysis.id}.pdf`,
         language: language,
+        ...(pdfArtifact?.base64
+          ? {
+              pdfBase64: pdfArtifact.base64,
+              pdfFilename: pdfArtifact.filename,
+              reportId: pdfArtifact.reportId,
+            }
+          : {}),
       });
 
       let notice = 'Report saved to database successfully!';

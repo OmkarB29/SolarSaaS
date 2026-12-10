@@ -169,6 +169,7 @@ public class AIRecommendationService {
         dto.setExecutiveSummary(entity.getExecutiveSummary());
         dto.setGeneratedAt(entity.getGeneratedAt());
         dto.setCreatedAt(entity.getCreatedAt());
+        dto.setAdvisorSource("SAVED_RECORD");
 
         try {
             if (entity.getRecommendations() != null && !entity.getRecommendations().isBlank()) {

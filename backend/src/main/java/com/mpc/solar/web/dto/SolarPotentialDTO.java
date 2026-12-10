@@ -39,6 +39,11 @@ public class SolarPotentialDTO {
     private String solarQualityLabel;
     private String recommendationLevel;
     private double roofUtilizationPercent;
+    private double usableAreaM2;
+    private double installationCost;
+    private String irradianceSource;
+    private String weatherSource;
+    private Instant assessedAt;
     private double carbonOffsetKg;
     private double homesPowered;
     private double annualSavings;
@@ -379,5 +384,45 @@ public class SolarPotentialDTO {
 
     public void setCreatedAt(Instant createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public double getUsableAreaM2() {
+        return usableAreaM2;
+    }
+
+    public void setUsableAreaM2(double usableAreaM2) {
+        this.usableAreaM2 = usableAreaM2;
+    }
+
+    public double getInstallationCost() {
+        return installationCost;
+    }
+
+    public void setInstallationCost(double installationCost) {
+        this.installationCost = installationCost;
+    }
+
+    public String getIrradianceSource() {
+        return irradianceSource;
+    }
+
+    public void setIrradianceSource(String irradianceSource) {
+        this.irradianceSource = irradianceSource;
+    }
+
+    public String getWeatherSource() {
+        return weatherSource;
+    }
+
+    public void setWeatherSource(String weatherSource) {
+        this.weatherSource = weatherSource;
+    }
+
+    public Instant getAssessedAt() {
+        return assessedAt;
+    }
+
+    public void setAssessedAt(Instant assessedAt) {
+        this.assessedAt = assessedAt;
     }
 }
