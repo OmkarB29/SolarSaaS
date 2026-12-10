@@ -192,7 +192,7 @@ public class PdfGenerationServiceTest {
 
         EmailService emailService = new EmailService(mockRepo, pdfGenerationService) {
             @Override
-            protected JavaMailSender createMailSender() {
+            public JavaMailSender createMailSender() {
                 return mockMailSender;
             }
         };
